@@ -3,9 +3,18 @@
 본 문서는 **정상 동작이 확인된 명령어만** 누적 기록한다.
 실패, 시도, 우회, 임시 테스트는 포함하지 않는다.
 
+- 각 섹션은 고정 양식을 따른다.
+- `### 목적 / ### 결과`는 섹션 단위 설명만 허용한다.
+- 코드 블록 내부에는 설명을 넣지 않는다.
+- 기존 섹션은 수정하지 않고 **아래로만 누적**한다.
+
 ---
 
 ## 1. WSL 초기화 및 Ubuntu 재설치
+### 목적
+- 환경 충돌을 제거하고 재현 가능한 WSL 기반을 만든다.
+### 결과
+- Ubuntu 24.04가 초기 상태로 재설치됨.
 
 ```bash
 wsl --shutdown
@@ -16,6 +25,10 @@ wsl --install -d Ubuntu-24.04
 ---
 
 ## 2. Docker Engine 설치 (WSL 내부)
+### 목적
+- Docker Desktop 없이 WSL 내부에서만 Docker를 사용한다.
+### 결과
+- docker / docker compose 사용 가능.
 
 ```bash
 sudo apt update
@@ -32,6 +45,10 @@ wsl --shutdown
 ---
 
 ## 3. 프로젝트 디렉토리 생성
+### 목적
+- 작업 기준 루트를 고정한다.
+### 결과
+- ~/Projects/fire-project 생성.
 
 ```bash
 mkdir -p ~/Projects/fire-project
@@ -42,6 +59,10 @@ mkdir -p backend docs
 ---
 
 ## 4. Backend 가상환경 및 FastAPI 설치
+### 목적
+- 로컬 개발 기반을 만든다.
+### 결과
+- .venv 및 FastAPI 설치 완료.
 
 ```bash
 cd backend
@@ -55,6 +76,10 @@ pip freeze > requirements.txt
 ---
 
 ## 5. FastAPI 최소 동작 확인
+### 목적
+- 서버 기동 여부 확인.
+### 결과
+- /health 정상 응답.
 
 ```bash
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -64,6 +89,10 @@ curl http://localhost:8000/health
 ---
 
 ## 6. Backend Docker 이미지 빌드
+### 목적
+- 컨테이너 실행 환경 확보.
+### 결과
+- fire-backend:dev 이미지 생성.
 
 ```bash
 docker build -t fire-backend:dev .
@@ -73,6 +102,10 @@ docker run --rm -p 8000:8000 fire-backend:dev
 ---
 
 ## 7. Docker Compose (Backend only)
+### 목적
+- compose 단독 기동 확인.
+### 결과
+- backend 서비스 정상.
 
 ```bash
 docker compose up --build
@@ -83,6 +116,10 @@ docker compose down
 ---
 
 ## 8. Docker Compose (Backend + DB)
+### 목적
+- backend-db 연동 준비.
+### 결과
+- 두 컨테이너 동시 기동.
 
 ```bash
 docker compose up -d --build
@@ -92,15 +129,23 @@ docker compose ps
 ---
 
 ## 9. DB 최소 검증
+### 목적
+- DB 접근 확인.
+### 결과
+- fire_db 접근 가능.
 
 ```bash
 docker compose exec -T db mysql -uroot -proot -e "SELECT 1; SHOW DATABASES;"
-docker compose exec -T db mysql -uroot -proot fire_db -e "SELECT DATABASE(); SHOW TABLES;"
+docker compose exec -T db mysql -uroot -proot fire_db -e "SHOW TABLES;"
 ```
 
 ---
 
 ## 10. Backend ↔ DB 연결 검증
+### 목적
+- 애플리케이션 DB 연결 확인.
+### 결과
+- ping_db 정상.
 
 ```bash
 curl http://localhost:8000/health/db
@@ -109,4 +154,129 @@ docker compose exec backend python -c "from app.db import ping_db; ping_db()"
 
 ---
 
-※ 본 문서는 재현을 위한 기록이며, 설명 목적이 아니다.
+## 11. detach 모드 기동
+### 목적
+- 서비스 지속 실행.
+### 결과
+- compose detach 상태 유지.
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+---
+
+## 12. 포트 점유 확인
+### 목적
+- 8000 포트 충돌 확인.
+### 결과
+- docker-proxy 점유 확인.
+
+```bash
+sudo ss -ltnp | grep ':8000'
+sudo lsof -iTCP:8000 -sTCP:LISTEN
+```
+
+---
+
+## 13. 잔존 컨테이너 정리
+### 목적
+- 포트 충돌 제거.
+### 결과
+- fire 관련 컨테이너 삭제.
+
+```bash
+docker rm -f fire-db fire-project-backend-1 fire-project-db-1
+```
+
+---
+
+## 14. cryptography 설치 및 반영
+### 목적
+- MySQL 인증 오류 해결.
+### 결과
+- DB 연결 정상.
+
+```bash
+pip install cryptography
+pip freeze > requirements.txt
+docker compose build --no-cache backend
+docker compose up -d
+```
+
+---
+
+## 15. init.sql 적용
+### 목적
+- DB 스키마 반영.
+### 결과
+- 테이블 생성 확인.
+
+```bash
+docker compose exec -T db mysql -uroot -proot fire_db < backend/db/init/001_init.sql
+docker compose exec -T db mysql -uroot -proot fire_db -e "SHOW TABLES;"
+```
+
+---
+
+## 16. 권한 정리
+### 목적
+- 파일 생성 오류 해결.
+### 결과
+- 소유권 정상화.
+
+```bash
+sudo chown -R ubuntu:ubuntu ~/Projects/fire-project
+```
+
+---
+
+## 17. DB 함수 직접 검증
+### 목적
+- 컨테이너 내부 DB 확인.
+### 결과
+- ping_db 정상 실행.
+
+```bash
+docker compose exec backend python -c "from app.db import ping_db; print(ping_db())"
+```
+
+---
+
+## 18. API 검증 – Health
+### 목적
+- 헬스체크 확인.
+### 결과
+- 정상 응답.
+
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/health/db
+```
+
+---
+
+## 19. API 검증 – CCTV
+### 목적
+- CCTV API 검증.
+### 결과
+- CRUD 정상.
+
+```bash
+curl http://localhost:8000/cctv
+```
+
+---
+
+## 20. API 검증 – Events
+### 목적
+- 이벤트 파이프라인 검증.
+### 결과
+- event / event_box 저장 확인.
+
+```bash
+curl http://localhost:8000/events
+```
+
+---

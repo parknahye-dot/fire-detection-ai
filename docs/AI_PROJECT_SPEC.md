@@ -215,4 +215,129 @@ fire-project/
 
 ---
 
+## 16. Backend API 계약 표준화 확정
+
+### 확정 내용
+- 모든 Backend API 응답 형식 표준화 완료
+- 성공/실패 응답 구조를 전역 규약으로 고정
+
+#### 성공 응답 공통 형식
+```json
+{
+  "ok": true,
+  "data": ...
+}
+```
+
+- 데이터가 없는 경우 `data: null` 사용
+
+#### 실패 응답 공통 형식
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "ERROR_CODE",
+    "message": "human readable message",
+    "details": {}
+  }
+}
+```
+
+- FastAPI 전역 Exception Handler 적용
+- 모든 HTTPException은 위 형식으로 변환됨
+
+### 결과
+- FE / AI 연동 시 응답 파싱 기준 고정
+- API 계약 변경으로 인한 연쇄 수정 위험 제거
+
+---
+
+## 17. 에러 코드 규약 확정
+
+### 확정 내용
+- Backend 에러 코드를 의미 단위로 명확히 분리
+
+| 상황 | HTTP | error.code |
+|---|---|---|
+| 요청 검증 실패 | 422 | VALIDATION_ERROR |
+| CCTV 슬롯 중복 | 409 | CCTV_SLOT_CONFLICT |
+| 이벤트 생성 시 CCTV 없음 | 404 | CCTV_NOT_FOUND |
+| 일반 리소스 없음 | 404 | NOT_FOUND |
+| 서버 내부 오류 | 500 | INTERNAL_ERROR |
+
+- `CCTV_NOT_FOUND` 응답에는 `details.cctv_id` 포함
+
+### 결과
+- FE / AI에서 에러 원인 식별 가능
+- 로그 및 디버깅 효율 향상
+
+---
+
+## 18. Backend API 성공 응답 구조 통일
+
+### CCTV API
+- `POST /cctv`
+```json
+{
+  "ok": true,
+  "data": {
+    "item": { ... }
+  }
+}
+```
+
+- `GET /cctv`
+```json
+{
+  "ok": true,
+  "data": {
+    "count": n,
+    "items": [ ... ]
+  }
+}
+```
+
+### Events API
+- `POST /events`
+```json
+{
+  "ok": true,
+  "data": {
+    "event_id": number,
+    "event_code": string
+  }
+}
+```
+
+- `GET /events`
+```json
+{
+  "ok": true,
+  "data": {
+    "count": n,
+    "items": [ ... ]
+  }
+}
+```
+
+### 결과
+- 모든 목록/단건 API 응답 구조 통일
+- FE 단일 파서 구조 적용 가능
+
+---
+
+## 19. 검증 상태 요약 (현재)
+
+### 확정 상태
+- Health / DB Health 정상
+- CCTV / Events CRUD 정상
+- 이벤트 및 박스 DB 저장 정상
+- API 계약 및 에러 코드 curl 기반 실증 검증 완료
+
+### 범위 고지
+- 본 단계는 **API 계약 및 구조 안정화 단계**
+- 파일 저장 정책, 알림 정책, 500 에러 은닉은 아직 포함하지 않음
+
+---
+
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

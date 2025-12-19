@@ -280,3 +280,127 @@ curl http://localhost:8000/events
 ```
 
 ---
+
+## 21. backend-dev 기동 및 분리 운용 검증
+### 목적
+- 운영/실험 환경 분리 확인.
+### 결과
+- db / backend-dev 정상 기동.
+
+```bash
+docker compose up -d db backend-dev
+docker compose ps
+```
+
+---
+
+## 22. backend-dev Health API 검증
+### 목적
+- 개발 서버 헬스체크 확인.
+### 결과
+- 8001 포트 정상 응답.
+
+```bash
+curl http://localhost:8001/health
+curl http://localhost:8001/health/db
+```
+
+---
+
+## 23. API 성공 응답 계약 검증
+### 목적
+- ok + data 응답 구조 확인.
+### 결과
+- data=null 반환 확인.
+
+```bash
+curl http://localhost:8001/health
+curl http://localhost:8001/health/db
+```
+
+---
+
+## 24. API 실패 응답 계약 검증 (404)
+### 목적
+- 실패 응답 표준 포맷 확인.
+### 결과
+- NOT_FOUND 표준 응답 확인.
+
+```bash
+curl -X DELETE http://localhost:8001/cctv/999999
+```
+
+---
+
+## 25. CCTV 슬롯 중복 에러 검증
+### 목적
+- UNIQUE 슬롯 정책 확인.
+### 결과
+- CCTV_SLOT_CONFLICT 반환 확인.
+
+```bash
+curl -X POST http://localhost:8001/cctv -H 'Content-Type: application/json' -d '{"group_no":1,"cctv_index":1,"device_id":"dev-test","status":"ONLINE","is_primary":0}'
+```
+
+---
+
+## 26. 이벤트 입력 검증 에러 확인
+### 목적
+- ValidationError 표준 응답 확인.
+### 결과
+- VALIDATION_ERROR 반환 확인.
+
+```bash
+curl -X POST http://localhost:8001/events -H 'Content-Type: application/json' -d '{}'
+```
+
+---
+
+## 27. 이벤트 생성 시 CCTV 미존재 에러 검증
+### 목적
+- CCTV 존재 여부 검증.
+### 결과
+- CCTV_NOT_FOUND 반환 확인.
+
+```bash
+curl -X POST http://localhost:8001/events -H 'Content-Type: application/json' -d '{"cctv_id":999999,"level":1,"event_type":"SMOKE","detected_at":"2025-12-20T09:00:00","boxes":[]}'
+```
+
+---
+
+## 28. CCTV 등록 성공 응답 구조 검증
+### 목적
+- POST /cctv 성공 응답 확인.
+### 결과
+- data.item 반환 확인.
+
+```bash
+curl -X POST http://localhost:8001/cctv -H 'Content-Type: application/json' -d '{"group_no":1,"cctv_index":2,"device_id":"dev-test-2","status":"ONLINE","is_primary":0}'
+```
+
+---
+
+## 29. 이벤트 생성 성공 응답 구조 검증
+### 목적
+- POST /events 성공 응답 확인.
+### 결과
+- data.event_id, data.event_code 반환 확인.
+
+```bash
+curl -X POST http://localhost:8001/events -H 'Content-Type: application/json' -d '{"cctv_id":7,"level":1,"event_type":"SMOKE","detected_at":"2025-12-20T09:05:00","boxes":[]}'
+```
+
+---
+
+## 30. 목록 API 응답 구조 통합 검증
+### 목적
+- GET 목록 API 응답 구조 통일 확인.
+### 결과
+- CCTV / Events 목록 data(count, items) 확인.
+
+```bash
+curl http://localhost:8001/cctv
+curl http://localhost:8001/events
+```
+
+---

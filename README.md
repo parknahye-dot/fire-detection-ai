@@ -41,11 +41,15 @@ fire-project/
 docker compose up -d
 ```
 
-### Services
+---
+
+## Services
 
 - Backend API (prod): http://localhost:8000
 - Backend API (dev, reload): http://localhost:8001
 - MySQL: localhost:13306
+
+> `backend-dev`는 실험 및 API 계약 검증 용도로 사용됩니다.
 
 ---
 
@@ -66,8 +70,18 @@ docker compose up -d
 
 ---
 
+## Documentation
+
+- `AI_PROJECT_SPEC.md`  
+  프로젝트 기준 정책 및 상태를 시간 순서로 누적한 문서
+
+- `AI_PROJECT_COMMANDS.md`  
+  정상 동작이 확인된 명령어만을 기록한 실행 이력 문서
+
+---
+
 ## Notes
 
-- DB schema is managed via init.sql
+- DB schema is managed via `init.sql`
 - CCTV is managed by DELETE only (no soft-disable)
 - AI / Frontend integration is not included yet

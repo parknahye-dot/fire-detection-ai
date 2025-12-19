@@ -3,6 +3,59 @@ from app.db import ping_db, get_conn
 
 app = FastAPI()
 
+# --- API contract: standard error response ---
+from fastapi.responses import JSONResponse
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+def _code_from_status(status_code: int) -> str:
+    return {
+        400: "BAD_REQUEST",
+        404: "NOT_FOUND",
+        409: "CONFLICT",
+        422: "VALIDATION_ERROR",
+    }.get(status_code, "HTTP_ERROR")
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    # If detail is a dict with {code, message, details}, keep it as-is.
+    if isinstance(exc.detail, dict):
+        code = exc.detail.get("code") or _code_from_status(exc.status_code)
+        message = exc.detail.get("message") or ""
+        details = exc.detail.get("details") or {}
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"ok": False, "error": {"code": code, "message": message, "details": details}},
+        )
+
+    code = _code_from_status(exc.status_code)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "ok": False,
+            "error": {
+                "code": code,
+                "message": str(exc.detail),
+                "details": {},
+            },
+        },
+    )
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={
+            "ok": False,
+            "error": {
+                "code": "VALIDATION_ERROR",
+                "message": "Request validation failed",
+                "details": {"errors": exc.errors()},
+            },
+        },
+    )
+
 
 @app.get("/")
 def root():
@@ -11,14 +64,14 @@ def root():
 
 @app.get("/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "data": None}
 
 
 @app.get("/health/db")
 def health_db():
     try:
         ping_db()
-        return {"ok": True}
+        return {"ok": True, "data": None}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -52,7 +105,7 @@ def list_cctv(limit: int = 50, offset: int = 0):
             conn.close()
 
         # PyMySQL DictCursor 기준으로 rows는 list[dict]
-        return {"ok": True, "count": len(rows), "items": rows}
+        return {"ok": True, "data": {"count": len(rows), "items": rows}}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -108,13 +161,13 @@ def create_cctv(payload: CctvCreateIn):
         finally:
             conn.close()
 
-        return {"ok": True, "item": row}
+        return {"ok": True, "data": {"item": row}}
 
     except Exception as e:
         # MySQL duplicate key 에러는 보통 메시지에 'Duplicate entry'가 포함됨
         msg = str(e)
         if "Duplicate entry" in msg:
-            raise HTTPException(status_code=409, detail="CCTV slot already exists (group_no, cctv_index)")
+            raise HTTPException(status_code=409, detail={"code":"CCTV_SLOT_CONFLICT","message":"CCTV slot already exists (group_no, cctv_index)","details":{}})
         raise HTTPException(status_code=500, detail=msg)
 
 
@@ -134,7 +187,7 @@ def delete_cctv(cctv_id: int):
                 cur.execute("SELECT id FROM cctv WHERE id=%s", (cctv_id,))
                 row = cur.fetchone()
                 if not row:
-                    raise HTTPException(status_code=404, detail="cctv not found")
+                    raise HTTPException(status_code=404, detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": payload.cctv_id}})
 
                 cur.execute("DELETE FROM cctv WHERE id=%s", (cctv_id,))
         finally:
@@ -183,7 +236,7 @@ def create_event(payload: EventCreateIn):
                 # CCTV 존재 확인
                 cur.execute("SELECT id FROM cctv WHERE id=%s", (payload.cctv_id,))
                 if not cur.fetchone():
-                    raise HTTPException(status_code=404, detail="cctv not found")
+                    raise HTTPException(status_code=404, detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": payload.cctv_id}})
 
                 # event_code는 최소로 UUID 대체 (DB에서 UNIQUE 요구)
                 import uuid
@@ -226,7 +279,7 @@ def create_event(payload: EventCreateIn):
         finally:
             conn.close()
 
-        return {"ok": True, "event_id": event_id, "event_code": event_code}
+        return {"ok": True, "data": {"event_id": event_id, "event_code": event_code}}
 
     except HTTPException:
         raise
@@ -262,6 +315,6 @@ def list_events(limit: int = 50, offset: int = 0):
         finally:
             conn.close()
 
-        return {"ok": True, "count": len(rows), "items": rows}
+        return {"ok": True, "data": {"count": len(rows), "items": rows}}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

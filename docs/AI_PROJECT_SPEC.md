@@ -340,4 +340,61 @@ fire-project/
 
 ---
 
+## 20. AI 추론 실행 환경 분리 및 구성
+
+### 확정 내용
+- 프로젝트 루트에 AI 추론 전용 Python venv 생성: `.venv-ai`
+- AI 추론/전송 스크립트 보관 디렉토리 생성: `scripts/`
+- AI 모델 파일 경로: `weights/fire4.pt`
+- 테스트 영상 파일 경로: `videos/test1.mp4` (AI 추론 검증용 입력)
+
+### 결과
+- Backend의 `.venv`와 분리된 AI 전용 실행 환경이 확보됨
+
+---
+
+## 21. PyTorch CUDA 빌드 확정 (RTX 5060, sm_120)
+
+### 확정 내용
+- PyTorch를 CUDA 12.8 빌드로 구성하여 RTX 5060(sm_120)에서 실행 가능 상태로 고정
+  - torch: `2.9.1+cu128`
+  - torchvision: `0.24.1+cu128`
+  - torchaudio: `2.9.1+cu128`
+- CUDA 런타임(파이썬 출력 기준): `12.8`
+- GPU capability(파이썬 출력 기준): `(12, 0)`
+
+### 결과
+- WSL 환경에서 PyTorch CUDA 실행 경로가 확보됨
+
+---
+
+## 22. Ultralytics 구성 및 설정 파일 경로 고정
+
+### 확정 내용
+- Ultralytics 설치 완료
+- 기본 user config 경로 권한 문제로 설정 저장 경로를 프로젝트 하위로 고정
+  - `YOLO_CONFIG_DIR=~/Projects/fire-project/.ultralytics`
+
+### 결과
+- 설정 파일이 임시 경로(`/tmp`)로 떨어지지 않고 프로젝트 내부에 고정됨
+
+---
+
+## 23. AI → Backend-dev 이벤트 전송 E2E 검증 성공
+
+### 확정 내용
+- AI 추론 스크립트 실행으로 이벤트 전송 성공
+  - 실행 환경: `.venv-ai`
+  - 전송 대상: `backend-dev` (http://localhost:8001)
+  - 전송 엔드포인트: `POST /events`
+  - 입력: `weights/fire4.pt`, `videos/test1.mp4`, `cctv_id=1`
+- 실행 결과:
+  - 스크립트가 이벤트 전송 성공 로그(`[SENT]`)를 출력
+  - `GET /events` 조회 결과에서 신규 이벤트가 추가됨을 확인
+
+### 결과
+- AI 추론 → API 전송 → DB 저장 → 조회까지 E2E 흐름이 실증됨
+
+---
+
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

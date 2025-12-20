@@ -404,3 +404,80 @@ curl http://localhost:8001/events
 ```
 
 ---
+
+## 31. AI 전용 가상환경(.venv-ai) 생성
+### 목적
+- Backend 환경과 분리된 AI 추론 전용 환경 구성.
+### 결과
+- .venv-ai 생성 및 활성화.
+
+```bash
+cd ~/Projects/fire-project
+python3 -m venv .venv-ai
+source .venv-ai/bin/activate
+```
+
+---
+
+## 32. PyTorch CUDA 12.8 (cu128) 설치
+### 목적
+- RTX 5060(sm_120) GPU 대응 PyTorch 구성.
+### 결과
+- torch 2.9.1+cu128 설치 완료.
+
+```bash
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.get_device_capability())"
+```
+
+---
+
+## 33. Ultralytics 설치
+### 목적
+- YOLO 추론 라이브러리 준비.
+### 결과
+- ultralytics 정상 설치.
+
+```bash
+pip install ultralytics
+python -c "import ultralytics; print(ultralytics.__version__)"
+```
+
+---
+
+## 34. YOLO 설정 디렉토리 고정
+### 목적
+- 설정 파일 권한 이슈 방지.
+### 결과
+- 프로젝트 내부 설정 디렉토리 사용.
+
+```bash
+export YOLO_CONFIG_DIR=~/Projects/fire-project/.ultralytics
+```
+
+---
+
+## 35. GPU 인식 및 드라이버 확인
+### 목적
+- WSL GPU 연동 상태 확인.
+### 결과
+- RTX 5060 인식 확인.
+
+```bash
+nvidia-smi
+```
+
+---
+
+## 36. AI 추론 → backend-dev 이벤트 전송 검증
+### 목적
+- AI → API → DB E2E 파이프라인 검증.
+### 결과
+- GPU 추론 후 이벤트 DB 저장 성공.
+
+```bash
+python scripts/ai_send_event.py --weights weights/fire4.pt --source videos/test1.mp4 --api http://localhost:8001 --cctv-id 1
+curl http://localhost:8001/events?limit=5&offset=0
+```
+
+---

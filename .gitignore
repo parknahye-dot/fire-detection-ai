@@ -1,5 +1,32 @@
-.venv/
+# Python
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+
+# Virtual Environments
+.venv/
+.venv-ai/
+
+# Environment files
 .env
+.env.*
+
+# Docker / DB
 db_data/
+mysql_data/
+
+# AI / ML
+.ultralytics/
+runs/
+datasets/
+
+# Media / Artifacts
+videos/
+weights/
+*.pt
+*.onnx
+
+# OS
+.DS_Store
+Thumbs.db

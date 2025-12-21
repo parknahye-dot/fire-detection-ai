@@ -187,7 +187,11 @@ def delete_cctv(cctv_id: int):
                 cur.execute("SELECT id FROM cctv WHERE id=%s", (cctv_id,))
                 row = cur.fetchone()
                 if not row:
-                    raise HTTPException(status_code=404, detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": payload.cctv_id}})
+                    # ✅ payload가 없으므로 cctv_id로 반환해야 정상
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": cctv_id}},
+                    )
 
                 cur.execute("DELETE FROM cctv WHERE id=%s", (cctv_id,))
         finally:
@@ -225,6 +229,7 @@ class EventCreateIn(BaseModel):
 def create_event(payload: EventCreateIn):
     """
     이벤트 생성(최소)
+    - [추가] 동일 CCTV에 status='NEW' 이벤트가 있으면 신규 INSERT 하지 않음(중복 방지)
     - event 1건 INSERT
     - boxes가 있으면 event_box에 INSERT
     - 반환: 생성된 event id
@@ -236,7 +241,37 @@ def create_event(payload: EventCreateIn):
                 # CCTV 존재 확인
                 cur.execute("SELECT id FROM cctv WHERE id=%s", (payload.cctv_id,))
                 if not cur.fetchone():
-                    raise HTTPException(status_code=404, detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": payload.cctv_id}})
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": payload.cctv_id}},
+                    )
+
+                # ✅ [중복 방지] 동일 CCTV의 활성 이벤트(status='NEW')가 있으면 기존 이벤트 재사용
+                cur.execute(
+                    """
+                    SELECT id, level
+                    FROM event
+                    WHERE cctv_id=%s AND status='NEW'
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (payload.cctv_id,),
+                )
+                active = cur.fetchone()
+                if active:
+                    # DictCursor면 dict, 아니면 tuple일 수 있으니 둘 다 처리
+                    active_event_id = active["id"] if isinstance(active, dict) else active[0]
+                    active_level = active["level"] if isinstance(active, dict) else active[1]
+
+                    # [승격] incoming level이 더 높으면 기존 이벤트 level만 업데이트
+                    if payload.level > int(active_level):
+                        cur.execute(
+                            "UPDATE event SET level=%s WHERE id=%s",
+                            (payload.level, active_event_id),
+                        )
+
+                    conn.commit()
+                    return {"ok": True, "data": {"event_id": active_event_id}}
 
                 # event_code는 최소로 UUID 대체 (DB에서 UNIQUE 요구)
                 import uuid

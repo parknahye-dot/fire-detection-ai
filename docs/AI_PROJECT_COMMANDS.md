@@ -481,3 +481,69 @@ curl http://localhost:8001/events?limit=5&offset=0
 ```
 
 ---
+
+## 37. backend-dev 재기동 및 Health 확인
+### 목적
+- backend-dev 재기동 후 정상 응답을 확인한다.
+### 결과
+- 8001 포트 /health 정상 응답 확인.
+
+```bash
+docker compose up -d
+docker compose restart backend-dev
+curl -s http://localhost:8001/health
+```
+
+---
+
+## 38. Events API 생성 및 목록 확인
+### 목적
+- POST /events 생성 및 GET /events 조회 정상 동작을 확인한다.
+### 결과
+- 이벤트 생성 성공 및 목록 조회에서 생성 이벤트 확인.
+
+```bash
+curl -s "http://localhost:8001/events?limit=3&offset=0"
+curl -s -X POST "http://localhost:8001/events" \
+  -H "Content-Type: application/json" \
+  -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
+curl -s "http://localhost:8001/events?limit=3&offset=0"
+```
+
+---
+
+## 39. Events 중복 방지(활성 NEW 재사용) 동작 검증
+### 목적
+- 동일 CCTV에서 활성 이벤트(status=NEW)가 있을 때 신규 생성이 발생하지 않음을 확인한다.
+### 결과
+- 동일 요청 반복 시 event_id가 동일하게 유지됨.
+
+```bash
+curl -s -X POST "http://localhost:8001/events" \
+  -H "Content-Type: application/json" \
+  -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
+curl -s -X POST "http://localhost:8001/events" \
+  -H "Content-Type: application/json" \
+  -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
+curl -s "http://localhost:8001/events?limit=5&offset=0"
+```
+
+---
+
+## 40. Events level 승격 동작 검증
+### 목적
+- 활성 이벤트가 있을 때 incoming level이 더 높으면 기존 이벤트 level이 승격되는지 확인한다.
+### 결과
+- 동일 event_id 유지 상태에서 level이 1에서 2로 변경됨.
+
+```bash
+docker compose restart backend-dev
+curl -s http://localhost:8001/health
+curl -s "http://localhost:8001/events?limit=1&offset=0"
+curl -s -X POST "http://localhost:8001/events" \
+  -H "Content-Type: application/json" \
+  -d '{"cctv_id":1,"level":2,"event_type":"FIRE","detected_at":"2025-12-21T02:00:01"}'
+curl -s "http://localhost:8001/events?limit=1&offset=0"
+```
+
+---

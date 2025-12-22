@@ -20,12 +20,13 @@ def get_conn():
     """
     host, port, user, password, db = _db_env()
     return pymysql.connect(
-        host=host,
-        port=port,
-        user=user,
-        password=password,
-        database=db,
-        charset="utf8mb4",
+        host=os.getenv("DB_HOST", "db"),
+        port=int(os.getenv("DB_PORT", "3306")),
+        user=os.getenv("DB_USER", "root"),
+        password=os.getenv("DB_PASSWORD", "root"),
+        database=os.getenv("DB_NAME", "fire_db"),
+        charset="utf8mb4",          # ✅ 한글/이모지 포함 utf8mb4 고정
+        use_unicode=True,           # ✅ 파이썬 str로 디코딩
         cursorclass=pymysql.cursors.DictCursor,
         autocommit=True,
     )

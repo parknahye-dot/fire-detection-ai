@@ -1,6 +1,11 @@
 from fastapi import FastAPI, HTTPException
 from app.db import ping_db, get_conn
 
+import os
+import json
+
+from pydantic import BaseModel, Field
+
 app = FastAPI()
 
 # --- API contract: standard error response ---
@@ -112,7 +117,194 @@ def list_cctv(limit: int = 50, offset: int = 0):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-from pydantic import BaseModel, Field
+# =========================================================
+# Employees (SMS enabled toggle) - DB 기반 구현
+# =========================================================
+
+class EmployeeOut(BaseModel):
+    employee_id: int
+    name: str
+    phone_number: str
+    sms_enabled: int  # DB tinyint(1) 그대로 사용 (0/1)
+
+class SmsEnabledUpdateIn(BaseModel):
+    sms_enabled: bool
+
+
+@app.get("/api/employees")
+def list_employees():
+    sql = """
+    SELECT id AS employee_id, name, phone_number, sms_enabled
+    FROM employees
+    ORDER BY id ASC
+    """
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                rows = cur.fetchall() or []
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"count": len(rows), "items": rows}}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.patch("/api/employees/{employee_id}/sms-enabled")
+def update_employee_sms_enabled(employee_id: int, body: SmsEnabledUpdateIn):
+    if employee_id < 1:
+        raise HTTPException(status_code=400, detail="employee_id must be >= 1")
+
+    sql_select = """
+    SELECT id AS employee_id, name, phone_number, sms_enabled
+    FROM employees
+    WHERE id = %s
+    """
+
+    sql_update = """
+    UPDATE employees
+    SET sms_enabled=%s
+    WHERE id=%s
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql_select, (employee_id,))
+                emp = cur.fetchone()
+                if not emp:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={
+                            "code": "EMPLOYEE_NOT_FOUND",
+                            "message": "employee not found",
+                            "details": {"employee_id": employee_id},
+                        },
+                    )
+
+                new_val = 1 if bool(body.sms_enabled) else 0
+                cur.execute(sql_update, (new_val, employee_id))
+
+                cur.execute(sql_select, (employee_id,))
+                emp2 = cur.fetchone()
+
+            conn.commit()
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"item": emp2}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================
+# SMS targets helpers (DB: employees)
+# =========================================================
+
+def _enabled_sms_targets(cur=None):
+    """
+    B안 정책:
+    - employees.sms_enabled = 1 인 직원만 발송 대상
+    - 자동/수동 공통 사용
+    - cur가 주어지면 동일 트랜잭션에서 조회
+    """
+    own_conn = None
+    try:
+        if cur is None:
+            own_conn = get_conn()
+            cur = own_conn.cursor()  # get_conn()이 DictCursor 반환
+
+        cur.execute("""
+            SELECT id, name, phone_number, sms_enabled
+            FROM employees
+            ORDER BY id ASC
+        """)
+        rows = cur.fetchall() or []
+
+        targets_all = rows
+        targets_enabled = [r for r in rows if bool(r["sms_enabled"])]
+
+        return targets_all, targets_enabled
+
+    finally:
+        if own_conn is not None:
+            try:
+                own_conn.close()
+            except Exception:
+                pass
+
+
+def _sms_provider_send_stub(targets: list[dict], message: str) -> dict:
+    """
+    실제 SMS API 대신 Stub 발송 처리.
+    - 현재 단계에서는 실패 없이 전부 성공 처리
+    - 추후 상용 API 붙일 때 이 함수만 교체하면 됨
+    """
+    sent = 0
+    items = []
+
+    for t in targets:
+        phone = t.get("phone_number")
+        name = t.get("name")
+        sent += 1
+        items.append(
+            {
+                "employee_id": t.get("id"),
+                "name": name,
+                "phone_number": phone,
+                "ok": True,
+                "provider": "STUB",
+            }
+        )
+
+    return {
+        "provider": "STUB",
+        "sent": sent,
+        "items": items,
+    }
+
+
+def _auto_send_sms_level2(cur, event_id: int, reason: str):
+    """
+    Level 2 자동 발송 (현재는 dry-run)
+    - 자동 발송은 이벤트 처리 흐름을 깨면 안 되므로, 대상 0명이어도 예외를 던지지 않음
+    - 실제 발송/발송로그 DB는 다음 단계에서 확장
+    """
+    auto_enabled = os.getenv("SMS_AUTO_ENABLED", "1") == "1"  # backend-dev 기본 ON
+    if not auto_enabled:
+        return {"auto_enabled": False, "event_id": event_id, "sent": 0, "reason": reason}
+
+    targets_all, targets_enabled = _enabled_sms_targets(cur=cur)
+
+    return {
+        "auto_enabled": True,
+        "event_id": event_id,
+        "target_total": len(targets_all),
+        "target_enabled": len(targets_enabled),
+        "sent": 0,  # dry_run
+        "skipped_disabled": len(targets_all) - len(targets_enabled),
+        "reason": reason,
+    }
+
+
+def _insert_sms_action_log(cur, event_id: int, mode: str, result: dict):
+    """
+    mode: 'AUTO' | 'MANUAL'
+    result: {target_total, target_enabled, sent, skipped_disabled, reason, dry_run, ...}
+    """
+    detail = {"source": "sms", "mode": mode, **(result or {})}
+    cur.execute(
+        """
+        INSERT INTO event_action_log (event_id, action_type, action_by, detail)
+        VALUES (%s, %s, %s, %s)
+        """,
+        (event_id, "SEND_SMS", None, json.dumps(detail, ensure_ascii=False)),
+    )
 
 
 class CctvCreateIn(BaseModel):
@@ -236,6 +428,7 @@ def create_event(payload: EventCreateIn):
 
     [C-1]
     - event_action_log 최소 기록: CREATE / PROMOTE
+    - (확장) SEND_SMS: AUTO/MANUAL 발송 시도 기록
     """
     conn = None
     try:
@@ -296,6 +489,11 @@ def create_event(payload: EventCreateIn):
                                 f'{{"source":"POST /events","from_level":{active_level},"to_level":{payload.level}}}',
                             ),
                         )
+
+                        # ✅ Level2에서만 자동 발송 트리거 + SEND_SMS 로그
+                        if payload.level == 2:
+                            r = _auto_send_sms_level2(cur, active_event_id, reason="PROMOTED_TO_LEVEL2")
+                            _insert_sms_action_log(cur, active_event_id, "AUTO", r)
 
                         conn.commit()
                         return {
@@ -372,6 +570,11 @@ def create_event(payload: EventCreateIn):
                             float(b.get("score", 0.0)),
                         ),
                     )
+
+                # ✅ Level2에서만 자동 발송 트리거 + SEND_SMS 로그
+                if payload.level == 2:
+                    r = _auto_send_sms_level2(cur, event_id, reason="CREATED_AS_LEVEL2")
+                    _insert_sms_action_log(cur, event_id, "AUTO", r)
 
                 conn.commit()
                 return {
@@ -487,7 +690,6 @@ def get_active_event(cctv_id: int):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-
 @app.get("/events/active/list")
 def list_active_events(group_no: int):
     """
@@ -568,6 +770,7 @@ def list_active_events(group_no: int):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.get("/groups/{group_no}/grid")
 def get_group_grid(group_no: int):
     """
@@ -616,19 +819,16 @@ def get_group_grid(group_no: int):
         finally:
             conn.close()
 
-        # cctv_index -> cctv
         cctv_by_index: dict[int, dict] = {}
         for c in cctvs:
             idx = int(c["cctv_index"])
             cctv_by_index[idx] = c
 
-        # cctv_id -> active_event
         active_by_cctv_id: dict[int, dict] = {}
         for e in actives:
             cid = int(e["cctv_id"])
             active_by_cctv_id[cid] = e
 
-        # 16칸 고정 구성 + FE 친화 필드 추가
         slots = []
         for i in range(1, 17):
             c = cctv_by_index.get(i)
@@ -659,6 +859,7 @@ def get_group_grid(group_no: int):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.post("/events/active/resolve")
 def resolve_active_event(cctv_id: int):
@@ -695,7 +896,6 @@ def resolve_active_event(cctv_id: int):
 
                 cur.execute("UPDATE event SET status='RESOLVED' WHERE id=%s", (event_id,))
 
-                # action log: RESOLVE (by CCTV)
                 cur.execute(
                     """
                     INSERT INTO event_action_log (event_id, action_type, action_by, detail)
@@ -758,7 +958,6 @@ def resolve_event(event_id: int):
 
                 cur.execute("UPDATE event SET status='RESOLVED' WHERE id=%s", (event_id,))
 
-                # action log: RESOLVE
                 cur.execute(
                     """
                     INSERT INTO event_action_log (event_id, action_type, action_by, detail)
@@ -776,6 +975,7 @@ def resolve_event(event_id: int):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.get("/events/{event_id}")
 def get_event_detail(event_id: int, log_limit: int = 20):
@@ -943,5 +1143,86 @@ def list_events(limit: int = 50, offset: int = 0):
 
         return {"ok": True, "data": {"count": len(items), "items": items}}
 
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class SmsSendIn(BaseModel):
+    event_id: int = Field(..., ge=1)
+    message: str = Field(..., min_length=1, max_length=500)
+    dry_run: bool = Field(True)
+
+
+@app.post("/api/sms/send")
+def send_sms(payload: SmsSendIn):
+    """
+    수동 SMS 발송 (CCTV 상세화면 버튼용)
+    - B안 정책: sms_enabled=0 직원은 자동/수동 모두 발송 대상 제외
+    - 현재 단계에서는 실제 발송 대신 dry_run 기본 true로 검증만 수행
+    - (확장) SEND_SMS 로그는 항상 event_action_log에 남김(성공/실패 모두)
+    """
+    conn = None
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                # 1) 이벤트 존재 확인 (없으면 404)
+                cur.execute("SELECT id, cctv_id, level, status FROM event WHERE id=%s", (payload.event_id,))
+                ev = cur.fetchone()
+                if not ev:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code": "EVENT_NOT_FOUND", "message": "event not found", "details": {"event_id": payload.event_id}},
+                    )
+
+                # 2) 발송 대상 필터링 (sms_enabled=1만)
+                targets_all, targets_enabled = _enabled_sms_targets(cur=cur)
+
+                # 3) 결과 구성 (로그에 남길 내용 포함)
+                result = {
+                    "event_id": payload.event_id,
+                    "dry_run": bool(payload.dry_run),
+                    "target_total": len(targets_all),
+                    "target_enabled": len(targets_enabled),
+                    "sent": 0,
+                    "skipped_disabled": len(targets_all) - len(targets_enabled),
+                    "reason": "MANUAL_SEND",
+                }
+
+                # 5) 대상 0명이면 409 (정책상 "발송 불가"를 명확히)
+                if len(targets_enabled) == 0:
+                    _insert_sms_action_log(cur, payload.event_id, "MANUAL", result)
+                    conn.commit()
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "NO_TARGET_ENABLED",
+                            "message": "No employees are enabled for SMS sending",
+                            "details": {"enabled_count": 0},
+                        },
+                    )
+
+                # ✅ dry_run=false면 Stub 발송 처리
+                if not payload.dry_run:
+                    provider_res = _sms_provider_send_stub(targets_enabled, payload.message)
+                    result["provider"] = provider_res.get("provider", "STUB")
+                    result["sent"] = int(provider_res.get("sent", 0))
+                    result["provider_items"] = provider_res.get("items", [])
+                else:
+                    result["provider"] = "DRY_RUN"
+                    result["sent"] = 0
+
+                # 4) 로그 기록은 항상 남김
+                _insert_sms_action_log(cur, payload.event_id, "MANUAL", result)
+
+                conn.commit()
+                return {"ok": True, "data": result}
+
+        finally:
+            if conn is not None:
+                conn.close()
+
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

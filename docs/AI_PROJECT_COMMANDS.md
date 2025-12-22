@@ -646,3 +646,74 @@ curl -s "http://localhost:8001/events/17?log_limit=20" | head -c 2000
 ```
 
 ---
+
+## 49. Employees API 조회 검증 (SMS 대상 기준 확인)
+### 목적
+- 직원 목록 및 sms_enabled 상태를 확인한다.
+### 결과
+- employees 목록과 sms_enabled 값 반환 확인.
+
+```bash
+curl -sS http://localhost:8001/api/employees; echo
+```
+
+---
+
+## 50. SMS 수동 발송 API 검증 (DRY RUN)
+### 목적
+- 수동 SMS 발송 DRY RUN 동작을 확인한다.
+### 결과
+- 실제 발송 없이 대상 계산 결과 반환 확인.
+
+```bash
+docker compose restart backend-dev
+curl -sS -X POST http://localhost:8001/api/sms/send   -H "Content-Type: application/json"   -d '{"event_id":18,"message":"DRY RUN 테스트","dry_run":true}'; echo
+```
+
+---
+
+## 51. SMS 수동 발송 API 검증 (REAL / STUB)
+### 목적
+- dry_run=false 시 STUB provider 기반 발송 흐름을 확인한다.
+### 결과
+- enabled 직원 1명 발송 처리 및 provider_items 반환 확인.
+
+```bash
+curl -sS -X POST http://localhost:8001/api/sms/send   -H "Content-Type: application/json"   -d '{"event_id":18,"message":"REAL(STUB) 테스트","dry_run":false}'; echo
+```
+
+---
+
+## 52. SEND_SMS action log 적재 확인
+### 목적
+- SMS 발송 시 event_action_log에 로그가 남는지 확인한다.
+### 결과
+- SEND_SMS 로그 레코드 조회 확인.
+
+```bash
+docker compose exec -T db mysql -uroot -proot fire_db -e "
+SELECT id, event_id, action_type, created_at, detail
+FROM event_action_log
+WHERE event_id=18 AND action_type='SEND_SMS'
+ORDER BY id DESC
+LIMIT 3;
+"
+```
+
+---
+
+## 53. SEND_SMS 로그 한글 UTF-8 검증
+### 목적
+- detail JSON 내 한글 문자열 정상 저장 여부를 확인한다.
+### 결과
+- 김철수 등 한글 이름이 깨지지 않고 출력됨.
+
+```bash
+docker compose exec -T db mysql --default-character-set=utf8mb4 -uroot -proot fire_db -e "
+SELECT id, detail
+FROM event_action_log
+WHERE id=14;
+"
+```
+
+---

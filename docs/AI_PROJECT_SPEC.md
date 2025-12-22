@@ -399,7 +399,6 @@ fire-project/
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
 
-
 ## 24. 이벤트 세션 처리 – 활성 이벤트 기준 확정
 
 ### 확정 내용
@@ -436,7 +435,6 @@ fire-project/
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
-
 
 ## 27. 이벤트 세션 관측 강화 – action 분기 및 필드 갱신 규칙 확정
 
@@ -563,6 +561,110 @@ fire-project/
 ### 결과
 - `GET /events/17?log_limit=20` 응답에서
   - `action_logs` 배열에 `CREATE` 로그가 포함되어 반환됨을 확인했다.
+
+---
+
+## 35. 알림 채널 전환 확정 – Kakao 알림톡 → SMS
+
+### 확정 내용
+- 알림 채널을 Kakao 알림톡에서 SMS 기반으로 전환한다.
+- 발송 대상은 직원(Employees) 전화번호 목록으로 관리한다.
+- 문자 템플릿 기능은 유지하며 FE에서 템플릿 CRUD를 제공하는 방향으로 확정되었다.
+
+### 결과
+- 알림 채널이 SMS로 고정되었고, 발송 대상 선정은 DB 기반 직원 목록으로 전환되었다.
+
+---
+
+## 36. SMS 발송 대상 정책 확정 (B안)
+
+### 확정 내용
+- 직원 목록의 `sms_enabled` 토글이 `OFF(0)`이면 **자동/수동 모든 문자 발송을 차단**한다.
+- 출근(근무)한 직원만 `ON(1)`으로 체크하여 발송 대상을 관리한다.
+- 자동 발송/수동 발송은 동일한 대상 선정 로직을 사용한다.
+
+### 결과
+- 발송 대상 선정이 DB의 `employees.sms_enabled` 기준으로 일관되게 동작한다.
+
+---
+
+## 37. Employees API 추가 – 발송 대상(DB) 조회/토글
+
+### 확정 내용
+- 직원 목록 조회 API를 제공한다.
+  - `GET /api/employees`
+- 직원 단위 SMS 발송 활성화 토글 API를 제공한다.
+  - `PATCH /api/employees/{employee_id}/sms-enabled`
+  - 입력: `{ "sms_enabled": true|false }`
+
+### 결과
+- 직원 목록 조회 및 sms_enabled 토글이 API로 가능해졌다.
+
+---
+
+## 38. 수동 SMS 발송 API 추가 – CCTV 상세 버튼용
+
+### 확정 내용
+- 수동 SMS 발송 API를 제공한다.
+  - `POST /api/sms/send`
+  - 입력: `{ "event_id": number, "message": string, "dry_run": boolean }`
+- 기본 동작
+  - `dry_run=true` : 실제 발송 없이 검증만 수행
+  - `dry_run=false` : STUB provider 기반으로 발송 시도 결과를 반환
+
+### 결과
+- 수동 발송이 이벤트 기준으로 수행 가능해졌고, dry-run/실발송(STUB) 분기 검증이 완료되었다.
+
+---
+
+## 39. SMS 발송 결과 응답 필드 확정 (dry-run / stub)
+
+### 확정 내용
+- `POST /api/sms/send` 성공 응답의 data는 아래 필드를 포함한다.
+  - `event_id`
+  - `dry_run`
+  - `target_total`
+  - `target_enabled`
+  - `sent`
+  - `skipped_disabled`
+  - `reason` (= `MANUAL_SEND`)
+  - `provider` (= `DRY_RUN` 또는 `STUB`)
+- `dry_run=false`(STUB)일 때,
+  - `provider_items[]`에 enabled 대상별 결과가 포함된다.
+
+### 결과
+- FE에서 버튼 클릭 결과를 단일 스키마로 표시 가능한 응답 구조가 고정되었다.
+
+---
+
+## 40. event_action_log 확장 – SEND_SMS 기록 확정
+
+### 확정 내용
+- SMS 발송 시도는 모두 `event_action_log`에 기록한다.
+  - `action_type='SEND_SMS'`
+- detail(JSON)에 아래를 기록한다.
+  - `source: "sms"`
+  - `mode: "AUTO" | "MANUAL"`
+  - `event_id`
+  - `dry_run`
+  - `target_total/target_enabled/sent/skipped_disabled`
+  - `reason`
+  - `provider`
+  - (STUB인 경우) `provider_items`
+
+### 결과
+- 수동 SMS 발송(dry-run / stub) 결과가 `event_action_log`에 적재되는 것을 DB 조회로 검증 완료했다.
+
+---
+
+## 41. 한글/UTF-8 저장 검증 확정 (event_action_log.detail)
+
+### 확정 내용
+- `event_action_log.detail`에 포함된 한글(예: 직원 이름)이 깨지지 않고 저장됨을 확인했다.
+- DB 조회 시 `--default-character-set=utf8mb4` 옵션으로 detail 문자열을 직접 확인했다.
+
+### 결과
+- SMS 관련 로그(detail JSON)에서 한글 데이터 저장/조회가 정상 동작함이 확정되었다.
 
 ---
 

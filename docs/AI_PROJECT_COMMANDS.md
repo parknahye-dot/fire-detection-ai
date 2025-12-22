@@ -504,9 +504,7 @@ curl -s http://localhost:8001/health
 
 ```bash
 curl -s "http://localhost:8001/events?limit=3&offset=0"
-curl -s -X POST "http://localhost:8001/events" \
-  -H "Content-Type: application/json" \
-  -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
 curl -s "http://localhost:8001/events?limit=3&offset=0"
 ```
 
@@ -519,12 +517,8 @@ curl -s "http://localhost:8001/events?limit=3&offset=0"
 - 동일 요청 반복 시 event_id가 동일하게 유지됨.
 
 ```bash
-curl -s -X POST "http://localhost:8001/events" \
-  -H "Content-Type: application/json" \
-  -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
-curl -s -X POST "http://localhost:8001/events" \
-  -H "Content-Type: application/json" \
-  -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":1,"level":1,"event_type":"FIRE","detected_at":"2025-12-21T02:00:00"}'
 curl -s "http://localhost:8001/events?limit=5&offset=0"
 ```
 
@@ -540,10 +534,115 @@ curl -s "http://localhost:8001/events?limit=5&offset=0"
 docker compose restart backend-dev
 curl -s http://localhost:8001/health
 curl -s "http://localhost:8001/events?limit=1&offset=0"
-curl -s -X POST "http://localhost:8001/events" \
-  -H "Content-Type: application/json" \
-  -d '{"cctv_id":1,"level":2,"event_type":"FIRE","detected_at":"2025-12-21T02:00:01"}'
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":1,"level":2,"event_type":"FIRE","detected_at":"2025-12-21T02:00:01"}'
 curl -s "http://localhost:8001/events?limit=1&offset=0"
+```
+
+---
+
+## 41. event_action_log 스키마 확인
+### 목적
+- 액션 로그 테이블 컬럼/제약을 확인한다.
+### 결과
+- event_action_log CREATE TABLE 출력 확인.
+
+```bash
+docker compose exec -T db mysql -uroot -proot fire_db -e "SHOW CREATE TABLE event_action_log\G"
+```
+
+---
+
+## 42. Events PROMOTE + RESOLVE 후 action log 적재 확인
+### 목적
+- PROMOTE/RESOLVE가 event_action_log에 기록되는지 확인한다.
+### 결과
+- event_action_log에서 PROMOTE/RESOLVE 레코드 조회 확인.
+
+```bash
+docker compose restart backend-dev
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":8,"level":2,"event_type":"FIRE","confidence":0.9,"detected_at":"2025-12-22T19:45:00","boxes":[]}'
+curl -s -X POST "http://localhost:8001/events/active/resolve?cctv_id=8"
+docker compose exec -T db mysql -uroot -proot fire_db -e "SELECT id,event_id,action_type,action_by,created_at,LEFT(detail,120) AS detail FROM event_action_log ORDER BY id DESC LIMIT 10;"
+```
+
+---
+
+## 43. 그룹 4x4 그리드 조회 API 검증
+### 목적
+- group_no 기준 16칸 고정 그리드 응답을 확인한다.
+### 결과
+- count=16, items[slot 1..16] 반환 확인.
+
+```bash
+docker compose restart backend-dev
+curl -s "http://localhost:8001/groups/16/grid" | head -c 2000
+```
+
+---
+
+## 44. D-2 정책 검증 (NOOP에서도 detected_at/confidence 갱신)
+### 목적
+- active 상태에서 NOOP/PROMOTED 모두 detected_at/confidence가 업데이트되는지 확인한다.
+### 결과
+- NOOP 후 active 조회 시 detected_at/confidence 갱신 확인.
+
+```bash
+docker compose restart backend-dev
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":8,"level":1,"event_type":"FIRE","confidence":0.1,"detected_at":"2025-12-22T20:00:00","boxes":[]}'
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":8,"level":1,"event_type":"FIRE","confidence":0.2,"detected_at":"2025-12-22T20:00:05","boxes":[]}'
+curl -s "http://localhost:8001/events/active?cctv_id=8"
+```
+
+---
+
+## 45. D-2 예외 정책 검증 (level 하향 시 detected_at/confidence 유지)
+### 목적
+- active level=2 상태에서 incoming level=1(NOOP)일 때 detected_at/confidence가 덮이지 않는지 확인한다.
+### 결과
+- active 조회에서 detected_at/confidence가 기준값 그대로 유지됨.
+
+```bash
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":8,"level":2,"event_type":"FIRE","confidence":0.9,"detected_at":"2025-12-22T20:30:00","boxes":[]}'
+curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":8,"level":1,"event_type":"FIRE","confidence":0.1,"detected_at":"2025-12-22T20:30:10","boxes":[]}'
+curl -s "http://localhost:8001/events/active?cctv_id=8"
+```
+
+---
+
+## 46. 그룹 active 이벤트 목록 조회 API 검증
+### 목적
+- group_no 기준 active 이벤트 목록을 확인한다.
+### 결과
+- data.count 및 cctv/active_event 구조 반환 확인.
+
+```bash
+docker compose restart backend-dev
+curl -s "http://localhost:8001/events/active/list?group_no=16" | head -c 2000
+```
+
+---
+
+## 47. 이벤트 목록 조회 API 검증 (cctv + event join 구조)
+### 목적
+- 이벤트 목록 조회에서 cctv + event 결합 구조를 확인한다.
+### 결과
+- data.items[]에 cctv, event 객체가 포함되어 반환됨.
+
+```bash
+curl -s "http://localhost:8001/events?limit=5&offset=0" | head -c 2000
+```
+
+---
+
+## 48. 이벤트 상세 조회 + action_logs 조회 API 검증
+### 목적
+- 단일 이벤트 조회 시 action_logs가 함께 반환되는지 확인한다.
+### 결과
+- data.item에 cctv/event/action_logs 포함 반환 확인.
+
+```bash
+docker compose restart backend-dev
+curl -s "http://localhost:8001/events/17?log_limit=20" | head -c 2000
 ```
 
 ---

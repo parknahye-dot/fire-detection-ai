@@ -9,6 +9,7 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+
 def _code_from_status(status_code: int) -> str:
     return {
         400: "BAD_REQUEST",
@@ -16,6 +17,7 @@ def _code_from_status(status_code: int) -> str:
         409: "CONFLICT",
         422: "VALIDATION_ERROR",
     }.get(status_code, "HTTP_ERROR")
+
 
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
@@ -41,6 +43,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
             },
         },
     )
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -104,7 +107,6 @@ def list_cctv(limit: int = 50, offset: int = 0):
         finally:
             conn.close()
 
-        # PyMySQL DictCursor 기준으로 rows는 list[dict]
         return {"ok": True, "data": {"count": len(rows), "items": rows}}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -164,10 +166,16 @@ def create_cctv(payload: CctvCreateIn):
         return {"ok": True, "data": {"item": row}}
 
     except Exception as e:
-        # MySQL duplicate key 에러는 보통 메시지에 'Duplicate entry'가 포함됨
         msg = str(e)
         if "Duplicate entry" in msg:
-            raise HTTPException(status_code=409, detail={"code":"CCTV_SLOT_CONFLICT","message":"CCTV slot already exists (group_no, cctv_index)","details":{}})
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "CCTV_SLOT_CONFLICT",
+                    "message": "CCTV slot already exists (group_no, cctv_index)",
+                    "details": {},
+                },
+            )
         raise HTTPException(status_code=500, detail=msg)
 
 
@@ -187,10 +195,9 @@ def delete_cctv(cctv_id: int):
                 cur.execute("SELECT id FROM cctv WHERE id=%s", (cctv_id,))
                 row = cur.fetchone()
                 if not row:
-                    # ✅ payload가 없으므로 cctv_id로 반환해야 정상
                     raise HTTPException(
                         status_code=404,
-                        detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": cctv_id}},
+                        detail={"code": "CCTV_NOT_FOUND", "message": "cctv not found", "details": {"cctv_id": cctv_id}},
                     )
 
                 cur.execute("DELETE FROM cctv WHERE id=%s", (cctv_id,))
@@ -206,47 +213,51 @@ def delete_cctv(cctv_id: int):
 
 
 class EventCreateIn(BaseModel):
-    # 어떤 CCTV에서 발생했는지 (현재는 cctv_id 기반으로만 받음)
     cctv_id: int = Field(..., ge=1)
-
-    # 운영 정책: 1=경고, 2=화재
-    level: int = Field(..., ge=1, le=2)
-
-    # FIRE / SMOKE
-    event_type: str = Field(..., min_length=1, max_length=20)
-
-    # AI 신뢰도(선택)
+    level: int = Field(..., ge=1, le=2)  # 1=경고, 2=화재
+    event_type: str = Field(..., min_length=1, max_length=20)  # FIRE / SMOKE
     confidence: float | None = Field(None, ge=0.0, le=1.0)
-
-    # ISO8601 문자열로 받음(예: "2025-12-18T12:00:00")
-    detected_at: str = Field(..., min_length=1)
-
-    # 박스 목록(선택)
+    detected_at: str = Field(..., min_length=1)  # ISO8601 문자열
     boxes: list[dict] = Field(default_factory=list)
 
 
 @app.post("/events")
 def create_event(payload: EventCreateIn):
     """
-    이벤트 생성(최소)
-    - [추가] 동일 CCTV에 status='NEW' 이벤트가 있으면 신규 INSERT 하지 않음(중복 방지)
-    - event 1건 INSERT
-    - boxes가 있으면 event_box에 INSERT
-    - 반환: 생성된 event id
+    이벤트 생성(A단계: 세션 최소 로직)
+    - CCTV 기준 active(=status='NEW') 이벤트 1개만 유지
+    - active가 있으면 신규 INSERT 금지
+    - level 승격만 허용 (1->2 가능 / 2->1 불가)
+    - status는 기존 값 유지(NEW)
+
+    [관측 강화]
+    - action: CREATED / NOOP / PROMOTED
+    - level/status를 응답에 포함
+
+    [C-1]
+    - event_action_log 최소 기록: CREATE / PROMOTE
     """
+    conn = None
     try:
         conn = get_conn()
         try:
             with conn.cursor() as cur:
-                # CCTV 존재 확인
-                cur.execute("SELECT id FROM cctv WHERE id=%s", (payload.cctv_id,))
+                # A단계 레이스 방지: CCTV 단위 직렬화
+                cur.execute("START TRANSACTION")
+
+                # CCTV 존재 확인 (+ row lock)
+                cur.execute("SELECT id FROM cctv WHERE id=%s FOR UPDATE", (payload.cctv_id,))
                 if not cur.fetchone():
                     raise HTTPException(
                         status_code=404,
-                        detail={"code":"CCTV_NOT_FOUND","message":"cctv not found","details": {"cctv_id": payload.cctv_id}},
+                        detail={
+                            "code": "CCTV_NOT_FOUND",
+                            "message": "cctv not found",
+                            "details": {"cctv_id": payload.cctv_id},
+                        },
                     )
 
-                # ✅ [중복 방지] 동일 CCTV의 활성 이벤트(status='NEW')가 있으면 기존 이벤트 재사용
+                # CCTV 기준 active 이벤트 조회 (+ lock)
                 cur.execute(
                     """
                     SELECT id, level
@@ -254,27 +265,64 @@ def create_event(payload: EventCreateIn):
                     WHERE cctv_id=%s AND status='NEW'
                     ORDER BY id DESC
                     LIMIT 1
+                    FOR UPDATE
                     """,
                     (payload.cctv_id,),
                 )
                 active = cur.fetchone()
-                if active:
-                    # DictCursor면 dict, 아니면 tuple일 수 있으니 둘 다 처리
-                    active_event_id = active["id"] if isinstance(active, dict) else active[0]
-                    active_level = active["level"] if isinstance(active, dict) else active[1]
 
-                    # [승격] incoming level이 더 높으면 기존 이벤트 level만 업데이트
-                    if payload.level > int(active_level):
+                if active:
+                    active_event_id = active["id"] if isinstance(active, dict) else active[0]
+                    active_level = int(active["level"] if isinstance(active, dict) else active[1])
+
+                    # level 승격만 허용
+                    if payload.level > active_level:
+                        # ✅ 승격 시 level만 업데이트 (detected_at/confidence 갱신 금지)
                         cur.execute(
                             "UPDATE event SET level=%s WHERE id=%s",
                             (payload.level, active_event_id),
                         )
 
-                    conn.commit()
-                    return {"ok": True, "data": {"event_id": active_event_id}}
+                        # action log: PROMOTE
+                        cur.execute(
+                            """
+                            INSERT INTO event_action_log (event_id, action_type, action_by, detail)
+                            VALUES (%s, %s, %s, %s)
+                            """,
+                            (
+                                active_event_id,
+                                "PROMOTE",
+                                None,
+                                f'{{"source":"POST /events","from_level":{active_level},"to_level":{payload.level}}}',
+                            ),
+                        )
 
-                # event_code는 최소로 UUID 대체 (DB에서 UNIQUE 요구)
+                        conn.commit()
+                        return {
+                            "ok": True,
+                            "data": {
+                                "event_id": active_event_id,
+                                "action": "PROMOTED",
+                                "level": payload.level,
+                                "status": "NEW",
+                            },
+                        }
+
+                    # ✅ NOOP: DB 업데이트 없음 (detected_at/confidence 갱신 금지)
+                    conn.commit()
+                    return {
+                        "ok": True,
+                        "data": {
+                            "event_id": active_event_id,
+                            "action": "NOOP",
+                            "level": active_level,
+                            "status": "NEW",
+                        },
+                    }
+
+                # active 없음 → 신규 이벤트 생성
                 import uuid
+
                 event_code = str(uuid.uuid4())
 
                 cur.execute(
@@ -293,9 +341,22 @@ def create_event(payload: EventCreateIn):
                 )
                 event_id = cur.lastrowid
 
-                # event_box 저장(선택)
+                # action log: CREATE
+                cur.execute(
+                    """
+                    INSERT INTO event_action_log (event_id, action_type, action_by, detail)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (
+                        event_id,
+                        "CREATE",
+                        None,
+                        f'{{"source":"POST /events","level":{payload.level},"event_type":"{payload.event_type}"}}',
+                    ),
+                )
+
+                # event_box (선택)
                 for b in payload.boxes:
-                    # 최소 키만 기대: x1,y1,x2,y2,label,score
                     cur.execute(
                         """
                         INSERT INTO event_box (event_id, x1, y1, x2, y2, label, score)
@@ -311,10 +372,497 @@ def create_event(payload: EventCreateIn):
                             float(b.get("score", 0.0)),
                         ),
                     )
+
+                conn.commit()
+                return {
+                    "ok": True,
+                    "data": {
+                        "event_id": event_id,
+                        "event_code": event_code,
+                        "action": "CREATED",
+                        "level": payload.level,
+                        "status": "NEW",
+                    },
+                }
+
+        except HTTPException:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+@app.get("/events/active")
+def get_active_event(cctv_id: int):
+    """
+    active event 조회(B단계-1)
+    - cctv_id 기준 status='NEW' 최신 이벤트 1개 반환
+    - 없으면 data: { item: null }
+
+    [E-3]
+    - FE 친화 스키마 고정: item을 {cctv, active_event} 형태로 내려줌
+    """
+    if cctv_id < 1:
+        raise HTTPException(status_code=400, detail="cctv_id must be >= 1")
+
+    sql = """
+    SELECT
+      c.id           AS cctv_id,
+      c.group_no     AS group_no,
+      c.cctv_index   AS cctv_index,
+      c.device_id    AS device_id,
+      c.location     AS location,
+      c.status       AS cctv_status,
+      c.is_primary   AS is_primary,
+
+      e.id           AS event_id,
+      e.event_code   AS event_code,
+      e.level        AS level,
+      e.event_type   AS event_type,
+      e.confidence   AS confidence,
+      e.detected_at  AS detected_at,
+      e.status       AS event_status
+    FROM event e
+    JOIN cctv c ON c.id = e.cctv_id
+    WHERE e.cctv_id=%s AND e.status='NEW'
+    ORDER BY e.id DESC
+    LIMIT 1
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, (cctv_id,))
+                r = cur.fetchone()
         finally:
             conn.close()
 
-        return {"ok": True, "data": {"event_id": event_id, "event_code": event_code}}
+        if not r:
+            return {"ok": True, "data": {"item": None}}
+
+        item = {
+            "cctv": {
+                "id": r.get("cctv_id"),
+                "group_no": r.get("group_no"),
+                "cctv_index": r.get("cctv_index"),
+                "device_id": r.get("device_id"),
+                "location": r.get("location"),
+                "status": r.get("cctv_status"),
+                "is_primary": r.get("is_primary"),
+            },
+            "active_event": {
+                "id": r.get("event_id"),
+                "event_code": r.get("event_code"),
+                "cctv_id": r.get("cctv_id"),
+                "level": r.get("level"),
+                "event_type": r.get("event_type"),
+                "confidence": r.get("confidence"),
+                "detected_at": r.get("detected_at"),
+                "status": r.get("event_status"),
+            },
+        }
+
+        return {"ok": True, "data": {"item": item}}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+@app.get("/events/active/list")
+def list_active_events(group_no: int):
+    """
+    그룹 단위 active 이벤트 목록 조회(E-5)
+    - group_no(1~16) 내 CCTV들의 status='NEW' 최신 이벤트만 반환
+    - 반환 스키마를 /groups/{group_no}/grid 와 동일하게 고정:
+      items: [{ cctv: {...}, active_event: {...} }]
+
+    주의:
+    - "active_event"는 반드시 status='NEW' 최신 1건만.
+    """
+    if group_no < 1 or group_no > 16:
+        raise HTTPException(status_code=400, detail="group_no must be between 1 and 16")
+
+    sql = """
+    SELECT
+      c.id         AS cctv_id,
+      c.group_no   AS group_no,
+      c.cctv_index AS cctv_index,
+      c.device_id  AS device_id,
+      c.location   AS location,
+      c.status     AS cctv_status,
+      c.is_primary AS is_primary,
+
+      e.id          AS event_id,
+      e.event_code  AS event_code,
+      e.level       AS level,
+      e.event_type  AS event_type,
+      e.confidence  AS confidence,
+      e.detected_at AS detected_at,
+      e.status      AS event_status
+    FROM (
+      SELECT ev.cctv_id, MAX(ev.id) AS max_event_id
+      FROM event ev
+      JOIN cctv cc ON cc.id = ev.cctv_id
+      WHERE cc.group_no = %s AND ev.status = 'NEW'
+      GROUP BY ev.cctv_id
+    ) t
+    JOIN event e ON e.id = t.max_event_id
+    JOIN cctv c ON c.id = e.cctv_id
+    ORDER BY c.cctv_index ASC
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, (group_no,))
+                rows = cur.fetchall() or []
+        finally:
+            conn.close()
+
+        items = []
+        for r in rows:
+            cctv_out = {
+                "id": int(r["cctv_id"]),
+                "group_no": int(r["group_no"]),
+                "cctv_index": int(r["cctv_index"]),
+                "device_id": r["device_id"],
+                "location": r["location"],
+                "status": r["cctv_status"],
+                "is_primary": int(r["is_primary"]),
+            }
+            active_out = {
+                "id": int(r["event_id"]),
+                "event_code": r["event_code"],
+                "cctv_id": int(r["cctv_id"]),
+                "level": int(r["level"]),
+                "event_type": r["event_type"],
+                "confidence": r["confidence"],
+                "detected_at": r["detected_at"],
+                "status": r["event_status"],
+            }
+            items.append({"cctv": cctv_out, "active_event": active_out})
+
+        return {"ok": True, "data": {"group_no": group_no, "count": len(items), "items": items}}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/groups/{group_no}/grid")
+def get_group_grid(group_no: int):
+    """
+    그룹 4x4(16칸) 그리드 조회(E-8)
+    - 항상 16칸 반환 (cctv_index=1..16)
+    - 각 칸:
+      - CCTV가 있으면 cctv + active_event(status='NEW' 최신 1건)
+      - 없으면 cctv:null, active_event:null
+    - 추가 필드:
+      - slot_status: EMPTY | CONNECTED
+      - no_signal: bool (FE NO SIGNAL 표시용)
+    """
+    if group_no < 1 or group_no > 16:
+        raise HTTPException(status_code=400, detail="group_no must be between 1 and 16")
+
+    cctv_sql = """
+    SELECT
+      id, group_no, cctv_index, device_id, location, status, is_primary, created_at, updated_at
+    FROM cctv
+    WHERE group_no=%s
+    ORDER BY cctv_index ASC
+    """
+
+    active_sql = """
+    SELECT
+      e.id, e.event_code, e.cctv_id, e.level, e.event_type, e.confidence, e.detected_at, e.status, e.created_at
+    FROM (
+      SELECT ev.cctv_id, MAX(ev.id) AS max_event_id
+      FROM event ev
+      JOIN cctv cc ON cc.id = ev.cctv_id
+      WHERE cc.group_no = %s AND ev.status = 'NEW'
+      GROUP BY ev.cctv_id
+    ) t
+    JOIN event e ON e.id = t.max_event_id
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(cctv_sql, (group_no,))
+                cctvs = cur.fetchall() or []
+
+                cur.execute(active_sql, (group_no,))
+                actives = cur.fetchall() or []
+        finally:
+            conn.close()
+
+        # cctv_index -> cctv
+        cctv_by_index: dict[int, dict] = {}
+        for c in cctvs:
+            idx = int(c["cctv_index"])
+            cctv_by_index[idx] = c
+
+        # cctv_id -> active_event
+        active_by_cctv_id: dict[int, dict] = {}
+        for e in actives:
+            cid = int(e["cctv_id"])
+            active_by_cctv_id[cid] = e
+
+        # 16칸 고정 구성 + FE 친화 필드 추가
+        slots = []
+        for i in range(1, 17):
+            c = cctv_by_index.get(i)
+            if not c:
+                slots.append(
+                    {
+                        "slot": i,
+                        "slot_status": "EMPTY",
+                        "no_signal": True,
+                        "cctv": None,
+                        "active_event": None,
+                    }
+                )
+                continue
+
+            cctv_id = int(c["id"])
+            slots.append(
+                {
+                    "slot": i,
+                    "slot_status": "CONNECTED",
+                    "no_signal": False,
+                    "cctv": c,
+                    "active_event": active_by_cctv_id.get(cctv_id),
+                }
+            )
+
+        return {"ok": True, "data": {"group_no": group_no, "count": 16, "items": slots}}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/events/active/resolve")
+def resolve_active_event(cctv_id: int):
+    """
+    CCTV 기준 active 이벤트 종료(B단계-3)
+    - cctv_id의 status='NEW' 최신 1건을 RESOLVED로 변경
+    - active가 없으면 멱등(NOOP)
+
+    [C-1]
+    - event_action_log 최소 기록: RESOLVE
+    """
+    if cctv_id < 1:
+        raise HTTPException(status_code=400, detail="cctv_id must be >= 1")
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id
+                    FROM event
+                    WHERE cctv_id=%s AND status='NEW'
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (cctv_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return {"ok": True, "data": {"cctv_id": cctv_id, "action": "NOOP"}}
+
+                event_id = row["id"] if isinstance(row, dict) else row[0]
+
+                cur.execute("UPDATE event SET status='RESOLVED' WHERE id=%s", (event_id,))
+
+                # action log: RESOLVE (by CCTV)
+                cur.execute(
+                    """
+                    INSERT INTO event_action_log (event_id, action_type, action_by, detail)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (event_id, "RESOLVE", None, f'{{"source":"POST /events/active/resolve","cctv_id":{cctv_id}}}'),
+                )
+
+                conn.commit()
+                return {
+                    "ok": True,
+                    "data": {"cctv_id": cctv_id, "event_id": event_id, "status": "RESOLVED", "action": "RESOLVED"},
+                }
+        finally:
+            conn.close()
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/events/{event_id}/resolve")
+def resolve_event(event_id: int):
+    """
+    이벤트 종료(B단계-2, 최소)
+    - status: NEW -> RESOLVED
+    - 이미 RESOLVED면 멱등(그대로 반환)
+    - 쿨다운/로그/파일 확장 없음
+
+    [C-1]
+    - event_action_log 최소 기록: RESOLVE
+    """
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, status
+                    FROM event
+                    WHERE id=%s
+                    """,
+                    (event_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code": "EVENT_NOT_FOUND", "message": "event not found", "details": {"event_id": event_id}},
+                    )
+
+                cur_status = row["status"] if isinstance(row, dict) else row[1]
+
+                if cur_status == "RESOLVED":
+                    return {"ok": True, "data": {"event_id": event_id, "status": "RESOLVED", "action": "NOOP"}}
+
+                cur.execute("UPDATE event SET status='RESOLVED' WHERE id=%s", (event_id,))
+
+                # action log: RESOLVE
+                cur.execute(
+                    """
+                    INSERT INTO event_action_log (event_id, action_type, action_by, detail)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (event_id, "RESOLVE", None, '{"source":"POST /events/{event_id}/resolve"}'),
+                )
+
+                conn.commit()
+                return {"ok": True, "data": {"event_id": event_id, "status": "RESOLVED", "action": "RESOLVED"}}
+        finally:
+            conn.close()
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/events/{event_id}")
+def get_event_detail(event_id: int, log_limit: int = 20):
+    """
+    이벤트 상세(E-7)
+    - event + cctv 조인
+    - event_action_log 최신순 N개(log_limit) 같이 반환
+    - 응답 스키마:
+      data: { item: { cctv, event, action_logs } } / 없으면 404
+    """
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+    if log_limit < 1 or log_limit > 200:
+        raise HTTPException(status_code=400, detail="log_limit must be between 1 and 200")
+
+    event_sql = """
+    SELECT
+      e.id          AS event_id,
+      e.event_code  AS event_code,
+      e.cctv_id     AS cctv_id,
+      e.level       AS level,
+      e.event_type  AS event_type,
+      e.confidence  AS confidence,
+      e.detected_at AS detected_at,
+      e.status      AS status,
+      e.created_at  AS created_at,
+
+      c.group_no    AS group_no,
+      c.cctv_index  AS cctv_index,
+      c.device_id   AS device_id,
+      c.location    AS location,
+      c.status      AS cctv_status,
+      c.is_primary  AS is_primary
+    FROM event e
+    JOIN cctv c ON c.id = e.cctv_id
+    WHERE e.id = %s
+    LIMIT 1
+    """
+
+    log_sql = """
+    SELECT
+      id, event_id, action_type, action_by, created_at, detail
+    FROM event_action_log
+    WHERE event_id = %s
+    ORDER BY id DESC
+    LIMIT %s
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(event_sql, (event_id,))
+                r = cur.fetchone()
+                if not r:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code": "EVENT_NOT_FOUND", "message": "event not found", "details": {"event_id": event_id}},
+                    )
+
+                cur.execute(log_sql, (event_id, log_limit))
+                logs = cur.fetchall() or []
+        finally:
+            conn.close()
+
+        cctv_out = {
+            "id": int(r["cctv_id"]),
+            "group_no": int(r["group_no"]),
+            "cctv_index": int(r["cctv_index"]),
+            "device_id": r["device_id"],
+            "location": r["location"],
+            "status": r["cctv_status"],
+            "is_primary": int(r["is_primary"]),
+        }
+        event_out = {
+            "id": int(r["event_id"]),
+            "event_code": r["event_code"],
+            "cctv_id": int(r["cctv_id"]),
+            "level": int(r["level"]),
+            "event_type": r["event_type"],
+            "confidence": r["confidence"],
+            "detected_at": r["detected_at"],
+            "status": r["status"],
+            "created_at": r["created_at"],
+        }
+
+        return {"ok": True, "data": {"item": {"cctv": cctv_out, "event": event_out, "action_logs": logs}}}
 
     except HTTPException:
         raise
@@ -325,8 +873,11 @@ def create_event(payload: EventCreateIn):
 @app.get("/events")
 def list_events(limit: int = 50, offset: int = 0):
     """
-    이벤트 목록 조회(최소)
-    - event 최신순
+    이벤트 목록 조회(E-6)
+    - 최신순(id DESC)
+    - FE 안정화를 위해 cctv 조인 포함
+    - 응답 스키마 고정:
+      data: { count, items: [ { cctv: {...}, event: {...} } ] }
     """
     if limit < 1 or limit > 200:
         raise HTTPException(status_code=400, detail="limit must be between 1 and 200")
@@ -335,9 +886,25 @@ def list_events(limit: int = 50, offset: int = 0):
 
     sql = """
     SELECT
-      id, event_code, cctv_id, level, event_type, confidence, detected_at, status, created_at
-    FROM event
-    ORDER BY id DESC
+      e.id          AS event_id,
+      e.event_code  AS event_code,
+      e.cctv_id     AS cctv_id,
+      e.level       AS level,
+      e.event_type  AS event_type,
+      e.confidence  AS confidence,
+      e.detected_at AS detected_at,
+      e.status      AS status,
+      e.created_at  AS created_at,
+
+      c.group_no    AS group_no,
+      c.cctv_index  AS cctv_index,
+      c.device_id   AS device_id,
+      c.location    AS location,
+      c.status      AS cctv_status,
+      c.is_primary  AS is_primary
+    FROM event e
+    JOIN cctv c ON c.id = e.cctv_id
+    ORDER BY e.id DESC
     LIMIT %s OFFSET %s
     """
 
@@ -346,10 +913,35 @@ def list_events(limit: int = 50, offset: int = 0):
         try:
             with conn.cursor() as cur:
                 cur.execute(sql, (limit, offset))
-                rows = cur.fetchall()
+                rows = cur.fetchall() or []
         finally:
             conn.close()
 
-        return {"ok": True, "data": {"count": len(rows), "items": rows}}
+        items = []
+        for r in rows:
+            cctv_out = {
+                "id": int(r["cctv_id"]),
+                "group_no": int(r["group_no"]),
+                "cctv_index": int(r["cctv_index"]),
+                "device_id": r["device_id"],
+                "location": r["location"],
+                "status": r["cctv_status"],
+                "is_primary": int(r["is_primary"]),
+            }
+            event_out = {
+                "id": int(r["event_id"]),
+                "event_code": r["event_code"],
+                "cctv_id": int(r["cctv_id"]),
+                "level": int(r["level"]),
+                "event_type": r["event_type"],
+                "confidence": r["confidence"],
+                "detected_at": r["detected_at"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+            }
+            items.append({"cctv": cctv_out, "event": event_out})
+
+        return {"ok": True, "data": {"count": len(items), "items": items}}
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

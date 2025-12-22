@@ -436,3 +436,134 @@ fire-project/
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+
+## 27. 이벤트 세션 관측 강화 – action 분기 및 필드 갱신 규칙 확정
+
+### 확정 내용
+- `POST /events` 응답은 생성/변화 유무를 `action`으로 반환한다.
+  - `CREATED` : 신규 이벤트 INSERT
+  - `PROMOTED` : 기존 활성 이벤트의 level 승격
+  - `NOOP` : 신규 생성/승격 없음(기존 활성 이벤트 유지)
+
+- 활성 이벤트 존재 시(`status='NEW'`) 필드 갱신 규칙을 다음으로 고정한다.
+  - incoming `level` > active `level` :
+    - `level` 승격 + `detected_at` 갱신 + `confidence` 갱신 (PROMOTED)
+  - incoming `level` == active `level` :
+    - `detected_at` 갱신 + `confidence` 갱신 (NOOP)
+  - incoming `level` < active `level` :
+    - `level` 유지 + `detected_at/confidence` 유지 (NOOP)
+
+### 결과
+- `level=2` 활성 이벤트가 존재할 때 `level=1` 요청을 보내도,
+  - `level`은 2 유지
+  - `detected_at/confidence`도 기존 값 유지됨을 curl로 검증 완료.
+
+---
+
+## 28. 이벤트 종료 API 추가 및 멱등 동작 확정
+
+### 확정 내용
+- 이벤트 종료 API 2종을 제공한다.
+  - `POST /events/active/resolve?cctv_id={id}` : CCTV 기준 최신 활성 이벤트(NEW) 종료
+  - `POST /events/{event_id}/resolve` : 이벤트 ID 기준 종료
+
+- 동작 정책
+  - `NEW → RESOLVED` 로 상태 변경한다.
+  - 종료 대상이 없으면 멱등(NOOP)으로 처리한다.
+
+### 결과
+- `POST /events/active/resolve` 호출 후 `GET /events/active?cctv_id=...` 가 `item:null` 을 반환하는 것을 확인했다.
+
+---
+
+## 29. event_action_log 최소 기록 동작 확정
+
+### 확정 내용
+- 이벤트 처리 과정에서 최소 action log를 기록한다.
+  - 이벤트 생성 시: `CREATE`
+  - level 승격 시: `PROMOTE`
+  - 이벤트 종료 시: `RESOLVE`
+
+### 결과
+- 이벤트 단건 조회에서 `action_logs`에 `CREATE` 로그가 포함되어 반환됨을 확인했다.
+
+---
+
+## 30. 그룹(4x4) 조회 API 확정 – 16칸 고정 반환
+
+### 확정 내용
+- 그룹 4x4 조회 API를 제공한다.
+  - `GET /groups/{group_no}/grid`
+
+- 반환 정책
+  - `cctv_index=1..16` 기준으로 항상 16칸을 반환한다.
+  - CCTV가 없는 칸은 비어있는 슬롯으로 반환한다.
+  - 슬롯 응답에 아래 필드를 포함한다.
+    - `slot` : 1..16
+    - `slot_status` : `EMPTY` 등
+    - `no_signal` : `true/false`
+    - `cctv` : CCTV 정보 또는 null
+    - `active_event` : 해당 CCTV의 최신 활성 이벤트(NEW) 또는 null
+
+### 결과
+- group_no=16 조회에서,
+  - 16칸이 고정으로 반환되고,
+  - 16번 슬롯에만 CCTV 및 active_event가 매핑되어 반환됨을 확인했다.
+
+---
+
+## 31. active 이벤트 조회 응답 구조 확정 (cctv + active_event)
+
+### 확정 내용
+- `GET /events/active?cctv_id={id}` 는 다음을 반환한다.
+  - active가 있으면: `data.item` 내부에 `{ cctv, active_event }` 구조로 반환
+  - active가 없으면: `data.item = null` 반환
+
+### 결과
+- cctv_id=8(활성 존재)에서 `{cctv, active_event}` 구조 반환 확인.
+- cctv_id=9999(활성 없음)에서 `item:null` 반환 확인.
+
+---
+
+## 32. 그룹 단위 active 이벤트 목록 조회 API 확정
+
+### 확정 내용
+- 그룹 단위 active 이벤트 목록 조회 API를 제공한다.
+  - `GET /events/active/list?group_no={1..16}`
+- 반환 구조
+  - `data.items[]`는 `{ cctv, active_event }` 구조로 반환한다.
+
+### 결과
+- group_no=16 조회에서 count=1로 반환되고,
+  - 해당 항목이 `{cctv, active_event}` 구조로 포함됨을 확인했다.
+
+---
+
+## 33. 이벤트 목록 조회 응답 구조 확정 (cctv + event)
+
+### 확정 내용
+- `GET /events?limit=&offset=` 목록 응답은 항목 단위로 CCTV를 함께 포함한다.
+- 반환 구조
+  - `data.items[]`는 `{ cctv, event }` 구조로 반환한다.
+
+### 결과
+- limit=5 조회에서 각 item에 `cctv`와 `event`가 함께 포함되어 반환됨을 확인했다.
+
+---
+
+## 34. 이벤트 단건 조회 + 액션 로그 조회 API 확정
+
+### 확정 내용
+- 이벤트 단건 조회 API를 제공한다.
+  - `GET /events/{event_id}?log_limit={n}`
+- 반환 구조
+  - `data.item` 내부에 `{ cctv, event, action_logs }` 구조로 반환한다.
+
+### 결과
+- `GET /events/17?log_limit=20` 응답에서
+  - `action_logs` 배열에 `CREATE` 로그가 포함되어 반환됨을 확인했다.
+
+---
+
+※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

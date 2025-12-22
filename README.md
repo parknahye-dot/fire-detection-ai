@@ -2,7 +2,7 @@
 
 지능형 CCTV 화재 감지 시스템의 **Backend(API) + DB 구성 프로젝트**입니다.  
 본 저장소는 **로컬 환경에서 Docker Compose 기반으로 실행되는 백엔드 서버**를 포함하며,  
-AI 추론 결과를 수신하여 이벤트로 저장·관리하는 역할을 담당합니다.
+AI 추론 결과를 수신하여 이벤트를 **세션 단위로 관리·저장**하는 역할을 담당합니다.
 
 ---
 
@@ -26,7 +26,7 @@ AI 추론 결과를 수신하여 이벤트로 저장·관리하는 역할을 담
 fire-project/
 ├─ backend/
 │  ├─ app/
-│  │  ├─ main.py        # FastAPI entrypoint
+│  │  ├─ main.py        # FastAPI entrypoint (API / Event Session Logic)
 │  │  └─ db.py          # DB connection / health check
 │  ├─ Dockerfile
 │  ├─ requirements.txt
@@ -61,12 +61,12 @@ docker compose ps
 - Backend API (dev): http://localhost:8001
 - MySQL: localhost:13306
 
-> `backend-dev`는 **실험 / API 계약 검증 전용** 서버입니다.  
-> 운영 안정성을 위해 실제 기능 변경은 dev에서만 검증 후 반영합니다.
+> `backend-dev`는 **실험 / API 계약 및 로직 검증 전용 서버**입니다.  
+> 모든 신규 로직은 dev에서 검증 후 prod로 이관합니다.
 
 ---
 
-## Available APIs (AS-IS)
+## Available APIs (AS-IS, 검증 완료)
 
 ### Health
 - `GET /health`
@@ -77,9 +77,16 @@ docker compose ps
 - `POST /cctv`
 - `DELETE /cctv/{cctv_id}`
 
-### Event
+### Event (세션 기반)
 - `POST /events`
 - `GET /events`
+- `GET /events/{event_id}`
+- `GET /events/active`
+- `POST /events/active/resolve`
+
+### Group / Grid
+- `GET /groups/{group_no}/grid`
+- `GET /events/active/list?group_no={group_no}`
 
 모든 API는 다음 응답 규약을 따릅니다.
 
@@ -105,15 +112,39 @@ docker compose ps
 
 ---
 
-## Event 처리 동작 요약 (검증 기준)
+## Event 처리 동작 요약 (실증 기준)
 
-- 동일 CCTV에서 연속 이벤트 수신 시:
-  - 기존 활성 이벤트가 있으면 **동일 event_id 기준으로 level 갱신**
-  - 신규 row를 무한 생성하지 않음 (중복 이벤트 방지)
-- 최신 이벤트는 `GET /events`에서 id DESC 기준으로 조회
-- 이벤트 상태 기본값: `NEW`
+- **활성 이벤트 정의**
+  - `status = 'NEW'` 인 이벤트는 활성(active) 이벤트로 간주
 
-> 해당 동작은 **backend-dev(8001)** 환경에서 curl 및 AI 스크립트로 실증 검증됨
+- **중복 방지 정책**
+  - 동일 CCTV에 활성 이벤트가 존재하면 신규 INSERT를 수행하지 않음
+  - 동일 event_id 기준으로 세션 유지
+
+- **Level 정책**
+  - incoming level > 기존 level → 승격(PROMOTED)
+  - level 하락은 허용하지 않음 (NOOP)
+
+- **데이터 갱신 규칙**
+  - PROMOTED 시 detected_at / confidence 갱신
+  - NOOP 시 detected_at / confidence 갱신하지 않음
+
+- **종료 처리**
+  - `POST /events/active/resolve` 호출 시 status → RESOLVED
+  - 이후 신규 이벤트 생성 가능
+
+> 위 동작은 **backend-dev(8001)** 환경에서 curl 및 AI 스크립트로 검증됨
+
+---
+
+## Grid / Dashboard 기준 데이터
+
+- CCTV는 **16개 슬롯 × 그룹(1~16)** 구조
+- `/groups/{group_no}/grid`
+  - 슬롯 상태(EMPTY / NO SIGNAL)
+  - CCTV 정보
+  - 활성 이벤트(active_event) 병합 반환
+- FE는 해당 API를 기준으로 4×4 화면을 구성
 
 ---
 
@@ -121,11 +152,11 @@ docker compose ps
 
 - AI 추론 결과 → Backend `/events` 전송 파이프라인 검증 완료
 - GPU(CUDA) 환경에서 PyTorch 기반 추론 정상 동작 확인
-- Backend-dev(8001)를 통한 이벤트 생성 및 갱신 실증 완료
-- 이벤트 / 이벤트 박스 DB 저장 정상 확인
+- Backend-dev(8001)를 통한 이벤트 생성 / 승격 / 종료 실증 완료
+- 이벤트 / 이벤트 박스 / 액션 로그 DB 저장 정상 확인
 
-> AI 모델 및 영상 소스는 검증용으로만 사용되며,  
-> 본 저장소의 주 역할은 **Backend + DB** 입니다.
+> AI 모델 및 영상 소스는 검증용이며,  
+> 본 저장소의 역할은 **Backend + DB 기준 구현**입니다.
 
 ---
 
@@ -146,5 +177,5 @@ docker compose ps
 
 - DB schema는 `init.sql` 단일 파일 기준으로 관리
 - CCTV는 비활성화 없이 DELETE만 허용
-- 파일 저장 정책 / 알림 발송 정책은 추후 단계에서 확장
-- 본 저장소는 **기업 프로젝트 인수·시연용 기준 Backend**를 목표로 함
+- 파일 저장 정책 / 알림 발송 정책은 이후 단계에서 확장
+- 본 저장소는 **기업 프로젝트 인수·시연용 Backend 기준 구현체**입니다

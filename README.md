@@ -122,6 +122,26 @@ docker compose ps
 
 ---
 
+## Key APIs (Reference)
+
+- Health
+  - `GET /health`
+  - `GET /health/db`
+- Events
+  - `POST /events`
+  - `GET /events`
+  - `GET /events/{event_id}`
+  - `POST /events/active/resolve`
+- Grid
+  - `GET /groups/{group_no}/grid`
+- SMS
+  - `POST /api/sms/send`
+- Employees
+  - `GET /api/employees`
+  - `PATCH /api/employees/{id}/sms-enabled`
+
+---
+
 ## AI Integration Status
 
 - AI 추론 → `/events` 전송 파이프라인 검증 완료

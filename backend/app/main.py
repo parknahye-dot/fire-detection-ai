@@ -201,6 +201,246 @@ def update_employee_sms_enabled(employee_id: int, body: SmsEnabledUpdateIn):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+import re
+
+class EmployeeCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+    phone_number: str = Field(min_length=8, max_length=20)
+    sms_enabled: bool = True
+
+
+def _normalize_phone(phone: str) -> str:
+    # 통일: 숫자만 저장 (010-1234-5678 -> 01012345678)
+    digits = re.sub(r"\D", "", phone or "")
+    if not (8 <= len(digits) <= 20):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": "invalid phone_number format",
+                "details": {"phone_number": phone},
+            },
+        )
+    return digits
+
+
+@app.get("/api/employees/{employee_id}")
+def get_employee(employee_id: int):
+    if employee_id < 1:
+        raise HTTPException(status_code=400, detail="employee_id must be >= 1")
+
+    sql = """
+    SELECT id AS employee_id, name, phone_number, sms_enabled
+    FROM employees
+    WHERE id = %s
+    """
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, (employee_id,))
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={
+                            "code": "EMPLOYEE_NOT_FOUND",
+                            "message": "employee not found",
+                            "details": {"employee_id": employee_id},
+                        },
+                    )
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"item": row}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/employees")
+def create_employee(body: EmployeeCreateIn):
+    name = (body.name or "").strip()
+    if not name:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": "name must not be empty",
+                "details": {},
+            },
+        )
+
+    phone = _normalize_phone(body.phone_number)
+    sms_enabled_val = 1 if bool(body.sms_enabled) else 0
+
+    sql_dup = "SELECT id FROM employees WHERE phone_number=%s LIMIT 1"
+    sql_ins = "INSERT INTO employees (name, phone_number, sms_enabled) VALUES (%s, %s, %s)"
+    sql_sel = """
+    SELECT id AS employee_id, name, phone_number, sms_enabled
+    FROM employees
+    WHERE id=%s
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql_dup, (phone,))
+                if cur.fetchone():
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "EMPLOYEE_PHONE_DUPLICATE",
+                            "message": "phone_number already exists",
+                            "details": {"phone_number": phone},
+                        },
+                    )
+
+                cur.execute(sql_ins, (name, phone, sms_enabled_val))
+                new_id = cur.lastrowid
+
+                cur.execute(sql_sel, (new_id,))
+                item = cur.fetchone()
+
+            conn.commit()
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"item": item}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+class EmployeeUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=50)
+    phone_number: str | None = Field(default=None, min_length=8, max_length=20)
+    sms_enabled: bool | None = None
+
+
+@app.patch("/api/employees/{employee_id}")
+def update_employee(employee_id: int, body: EmployeeUpdateIn):
+    if employee_id < 1:
+        raise HTTPException(status_code=400, detail="employee_id must be >= 1")
+
+    # 존재 확인
+    sql_select = """
+    SELECT id AS employee_id, name, phone_number, sms_enabled
+    FROM employees
+    WHERE id=%s
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql_select, (employee_id,))
+                current = cur.fetchone()
+                if not current:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={
+                            "code": "EMPLOYEE_NOT_FOUND",
+                            "message": "employee not found",
+                            "details": {"employee_id": employee_id},
+                        },
+                    )
+
+                # 변경값 계산
+                new_name = current["name"]
+                new_phone = current["phone_number"]
+                new_sms = current["sms_enabled"]
+
+                if body.name is not None:
+                    nn = body.name.strip()
+                    if not nn:
+                        raise HTTPException(
+                            status_code=422,
+                            detail={
+                                "code": "VALIDATION_ERROR",
+                                "message": "name must not be empty",
+                                "details": {},
+                            },
+                        )
+                    new_name = nn
+
+                if body.phone_number is not None:
+                    new_phone = _normalize_phone(body.phone_number)
+
+                    # 번호 중복 체크 (자기 자신 제외)
+                    sql_dup = "SELECT id FROM employees WHERE phone_number=%s AND id<>%s LIMIT 1"
+                    cur.execute(sql_dup, (new_phone, employee_id))
+                    if cur.fetchone():
+                        raise HTTPException(
+                            status_code=409,
+                            detail={
+                                "code": "EMPLOYEE_PHONE_DUPLICATE",
+                                "message": "phone_number already exists",
+                                "details": {"phone_number": new_phone},
+                            },
+                        )
+
+                if body.sms_enabled is not None:
+                    new_sms = 1 if bool(body.sms_enabled) else 0
+
+                # 업데이트(실제 변경이 없어도 동일값 UPDATE 허용)
+                sql_update = """
+                UPDATE employees
+                SET name=%s, phone_number=%s, sms_enabled=%s
+                WHERE id=%s
+                """
+                cur.execute(sql_update, (new_name, new_phone, new_sms, employee_id))
+
+                # 재조회
+                cur.execute(sql_select, (employee_id,))
+                updated = cur.fetchone()
+
+            conn.commit()
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"item": updated}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/employees/{employee_id}")
+def delete_employee(employee_id: int):
+    if employee_id < 1:
+        raise HTTPException(status_code=400, detail="employee_id must be >= 1")
+
+    sql_exists = "SELECT id FROM employees WHERE id=%s"
+    sql_del = "DELETE FROM employees WHERE id=%s"
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql_exists, (employee_id,))
+                if not cur.fetchone():
+                    raise HTTPException(
+                        status_code=404,
+                        detail={
+                            "code": "EMPLOYEE_NOT_FOUND",
+                            "message": "employee not found",
+                            "details": {"employee_id": employee_id},
+                        },
+                    )
+
+                cur.execute(sql_del, (employee_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": None}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 # =========================================================
 # SMS targets helpers (DB: employees)
@@ -1071,20 +1311,30 @@ def get_event_detail(event_id: int, log_limit: int = 20):
 
 
 @app.get("/events")
-def list_events(limit: int = 50, offset: int = 0):
+def list_events(
+    limit: int = 50,
+    offset: int = 0,
+    status: str | None = None,
+    level: int | None = None,
+    cctv_id: int | None = None,
+):
     """
     이벤트 목록 조회(E-6)
     - 최신순(id DESC)
     - FE 안정화를 위해 cctv 조인 포함
     - 응답 스키마 고정:
       data: { count, items: [ { cctv: {...}, event: {...} } ] }
+    - (확장) 필터:
+      - status: e.status
+      - level: 0~2
+      - cctv_id: e.cctv_id
     """
     if limit < 1 or limit > 200:
         raise HTTPException(status_code=400, detail="limit must be between 1 and 200")
     if offset < 0:
         raise HTTPException(status_code=400, detail="offset must be >= 0")
 
-    sql = """
+    base_sql = """
     SELECT
       e.id          AS event_id,
       e.event_code  AS event_code,
@@ -1104,15 +1354,42 @@ def list_events(limit: int = 50, offset: int = 0):
       c.is_primary  AS is_primary
     FROM event e
     JOIN cctv c ON c.id = e.cctv_id
-    ORDER BY e.id DESC
-    LIMIT %s OFFSET %s
     """
+
+    where_clauses: list[str] = []
+    params: list = []
+
+    if status is not None:
+        s = status.strip()
+        if not s:
+            raise HTTPException(status_code=400, detail="status must not be empty")
+        where_clauses.append("e.status=%s")
+        params.append(s)
+
+    if level is not None:
+        if level < 0 or level > 2:
+            raise HTTPException(status_code=400, detail="level must be between 0 and 2")
+        where_clauses.append("e.level=%s")
+        params.append(level)
+
+    if cctv_id is not None:
+        if cctv_id < 1:
+            raise HTTPException(status_code=400, detail="cctv_id must be >= 1")
+        where_clauses.append("e.cctv_id=%s")
+        params.append(cctv_id)
+
+    sql = base_sql
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses)
+
+    sql += " ORDER BY e.id DESC LIMIT %s OFFSET %s"
+    params.extend([limit, offset])
 
     try:
         conn = get_conn()
         try:
             with conn.cursor() as cur:
-                cur.execute(sql, (limit, offset))
+                cur.execute(sql, tuple(params))
                 rows = cur.fetchall() or []
         finally:
             conn.close()
@@ -1146,12 +1423,262 @@ def list_events(limit: int = 50, offset: int = 0):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
 class SmsSendIn(BaseModel):
     event_id: int = Field(..., ge=1)
+    template_id: int | None = Field(default=None, ge=1)  # ✅ 추가
     message: str = Field(..., min_length=1, max_length=500)
     dry_run: bool = Field(True)
 
+# =========================================================
+# SMS Templates (reuse kakao_template table)
+# =========================================================
+
+class SmsTemplateOut(BaseModel):
+    template_id: int
+    template_no: int
+    title: str
+    message_format: str
+    is_auto_send: int
+    active: int
+
+
+class SmsTemplateCreateIn(BaseModel):
+    template_no: int = Field(ge=1, le=999999999)
+    title: str = Field(min_length=1, max_length=50)
+    message_format: str = Field(min_length=1)
+    is_auto_send: bool = False
+    active: bool = True
+
+
+@app.get("/api/sms/templates")
+def list_sms_templates(active: int | None = None):
+    # active: 1/0 필터 (옵션)
+    sql = """
+    SELECT
+      id AS template_id,
+      template_no,
+      title,
+      message_format,
+      is_auto_send,
+      active
+    FROM kakao_template
+    """
+    params = []
+    if active is not None:
+        if active not in (0, 1):
+            raise HTTPException(status_code=400, detail="active must be 0 or 1")
+        sql += " WHERE active=%s"
+        params.append(active)
+
+    sql += " ORDER BY template_no ASC"
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                rows = cur.fetchall() or []
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"count": len(rows), "items": rows}}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/sms/templates")
+def create_sms_template(body: SmsTemplateCreateIn):
+    title = (body.title or "").strip()
+    if not title:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "VALIDATION_ERROR", "message": "title must not be empty", "details": {}},
+        )
+
+    msg = (body.message_format or "").strip()
+    if not msg:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "VALIDATION_ERROR", "message": "message_format must not be empty", "details": {}},
+        )
+
+    is_auto_send_val = 1 if bool(body.is_auto_send) else 0
+    active_val = 1 if bool(body.active) else 0
+
+    sql_dup = "SELECT id FROM kakao_template WHERE template_no=%s LIMIT 1"
+    sql_ins = """
+    INSERT INTO kakao_template (template_no, title, message_format, is_auto_send, active)
+    VALUES (%s, %s, %s, %s, %s)
+    """
+    sql_sel = """
+    SELECT
+      id AS template_id,
+      template_no,
+      title,
+      message_format,
+      is_auto_send,
+      active
+    FROM kakao_template
+    WHERE id=%s
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql_dup, (body.template_no,))
+                if cur.fetchone():
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "TEMPLATE_NO_DUPLICATE",
+                            "message": "template_no already exists",
+                            "details": {"template_no": body.template_no},
+                        },
+                    )
+
+                cur.execute(sql_ins, (body.template_no, title, msg, is_auto_send_val, active_val))
+                new_id = cur.lastrowid
+
+                cur.execute(sql_sel, (new_id,))
+                item = cur.fetchone()
+
+            conn.commit()
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"item": item}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+class SmsTemplateUpdateIn(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=50)
+    message_format: str | None = Field(default=None, min_length=1)
+    is_auto_send: bool | None = None
+    active: bool | None = None
+
+
+@app.patch("/api/sms/templates/{template_id}")
+def update_sms_template(template_id: int, body: SmsTemplateUpdateIn):
+    if template_id < 1:
+        raise HTTPException(status_code=400, detail="template_id must be >= 1")
+
+    sql_sel = """
+    SELECT
+      id AS template_id,
+      template_no,
+      title,
+      message_format,
+      is_auto_send,
+      active
+    FROM kakao_template
+    WHERE id=%s
+    """
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql_sel, (template_id,))
+                current = cur.fetchone()
+                if not current:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={
+                            "code": "TEMPLATE_NOT_FOUND",
+                            "message": "template not found",
+                            "details": {"template_id": template_id},
+                        },
+                    )
+
+                new_title = current["title"]
+                new_msg = current["message_format"]
+                new_auto = current["is_auto_send"]
+                new_active = current["active"]
+
+                if body.title is not None:
+                    t = body.title.strip()
+                    if not t:
+                        raise HTTPException(
+                            status_code=422,
+                            detail={"code": "VALIDATION_ERROR", "message": "title must not be empty", "details": {}},
+                        )
+                    new_title = t
+
+                if body.message_format is not None:
+                    m = body.message_format.strip()
+                    if not m:
+                        raise HTTPException(
+                            status_code=422,
+                            detail={
+                                "code": "VALIDATION_ERROR",
+                                "message": "message_format must not be empty",
+                                "details": {},
+                            },
+                        )
+                    new_msg = m
+
+                if body.is_auto_send is not None:
+                    new_auto = 1 if bool(body.is_auto_send) else 0
+
+                if body.active is not None:
+                    new_active = 1 if bool(body.active) else 0
+
+                sql_upd = """
+                UPDATE kakao_template
+                SET title=%s, message_format=%s, is_auto_send=%s, active=%s
+                WHERE id=%s
+                """
+                cur.execute(sql_upd, (new_title, new_msg, new_auto, new_active, template_id))
+
+                cur.execute(sql_sel, (template_id,))
+                updated = cur.fetchone()
+
+            conn.commit()
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": {"item": updated}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/sms/templates/{template_id}")
+def delete_sms_template(template_id: int):
+    if template_id < 1:
+        raise HTTPException(status_code=400, detail="template_id must be >= 1")
+
+    sql_exists = "SELECT id FROM kakao_template WHERE id=%s"
+    sql_del = "DELETE FROM kakao_template WHERE id=%s"
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql_exists, (template_id,))
+                if not cur.fetchone():
+                    raise HTTPException(
+                        status_code=404,
+                        detail={
+                            "code": "TEMPLATE_NOT_FOUND",
+                            "message": "template not found",
+                            "details": {"template_id": template_id},
+                        },
+                    )
+                cur.execute(sql_del, (template_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        return {"ok": True, "data": None}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/sms/send")
 def send_sms(payload: SmsSendIn):
@@ -1167,13 +1694,48 @@ def send_sms(payload: SmsSendIn):
         try:
             with conn.cursor() as cur:
                 # 1) 이벤트 존재 확인 (없으면 404)
-                cur.execute("SELECT id, cctv_id, level, status FROM event WHERE id=%s", (payload.event_id,))
+                cur.execute(
+                    "SELECT id, cctv_id, level, status FROM event WHERE id=%s",
+                    (payload.event_id,),
+                )
                 ev = cur.fetchone()
                 if not ev:
                     raise HTTPException(
                         status_code=404,
-                        detail={"code": "EVENT_NOT_FOUND", "message": "event not found", "details": {"event_id": payload.event_id}},
+                        detail={
+                            "code": "EVENT_NOT_FOUND",
+                            "message": "event not found",
+                            "details": {"event_id": payload.event_id},
+                        },
                     )
+
+                # 1-1) 메시지 확정: template_id가 있으면 DB 템플릿 사용 (active=1만 허용)
+                final_message = payload.message
+                if payload.template_id is not None:
+                    cur.execute(
+                        "SELECT id, message_format, active FROM kakao_template WHERE id=%s",
+                        (payload.template_id,),
+                    )
+                    tpl = cur.fetchone()
+                    if not tpl:
+                        raise HTTPException(
+                            status_code=404,
+                            detail={
+                                "code": "TEMPLATE_NOT_FOUND",
+                                "message": "template not found",
+                                "details": {"template_id": payload.template_id},
+                            },
+                        )
+                    if int(tpl["active"]) != 1:
+                        raise HTTPException(
+                            status_code=409,
+                            detail={
+                                "code": "TEMPLATE_INACTIVE",
+                                "message": "template is inactive",
+                                "details": {"template_id": payload.template_id},
+                            },
+                        )
+                    final_message = tpl["message_format"]
 
                 # 2) 발송 대상 필터링 (sms_enabled=1만)
                 targets_all, targets_enabled = _enabled_sms_targets(cur=cur)
@@ -1187,9 +1749,11 @@ def send_sms(payload: SmsSendIn):
                     "sent": 0,
                     "skipped_disabled": len(targets_all) - len(targets_enabled),
                     "reason": "MANUAL_SEND",
+                    "template_id": payload.template_id,
+                    "message_used": final_message,  # ✅ 실제 사용된 메시지
                 }
 
-                # 5) 대상 0명이면 409 (정책상 "발송 불가"를 명확히)
+                # 4) 대상 0명이면 409 (정책상 발송 불가)
                 if len(targets_enabled) == 0:
                     _insert_sms_action_log(cur, payload.event_id, "MANUAL", result)
                     conn.commit()
@@ -1202,9 +1766,9 @@ def send_sms(payload: SmsSendIn):
                         },
                     )
 
-                # ✅ dry_run=false면 Stub 발송 처리
+                # 5) dry_run=false면 Stub 발송 처리
                 if not payload.dry_run:
-                    provider_res = _sms_provider_send_stub(targets_enabled, payload.message)
+                    provider_res = _sms_provider_send_stub(targets_enabled, final_message)
                     result["provider"] = provider_res.get("provider", "STUB")
                     result["sent"] = int(provider_res.get("sent", 0))
                     result["provider_items"] = provider_res.get("items", [])
@@ -1212,7 +1776,7 @@ def send_sms(payload: SmsSendIn):
                     result["provider"] = "DRY_RUN"
                     result["sent"] = 0
 
-                # 4) 로그 기록은 항상 남김
+                # 6) 로그 기록은 항상 남김
                 _insert_sms_action_log(cur, payload.event_id, "MANUAL", result)
 
                 conn.commit()

@@ -668,4 +668,71 @@ fire-project/
 
 ---
 
+## 42. Employees 관리 API 확장 – CRUD 동작 확정
+
+### 확정 내용
+- 직원 관리(Employees) CRUD API가 제공된다.
+  - `POST /api/employees`
+  - `GET /api/employees/{employee_id}`
+  - `PATCH /api/employees/{employee_id}`
+  - `DELETE /api/employees/{employee_id}`
+- 직원 전화번호는 저장 시 하이픈(`-`)이 제거된 형태로 정규화되어 저장된다.
+
+### 결과
+- 생성/조회/수정/삭제 후 목록 조회에서 변경 사항이 반영됨을 확인했다.
+- 삭제 후 단건 조회 시 `EMPLOYEE_NOT_FOUND`(404) 표준 응답이 반환됨을 확인했다.
+
+---
+
+## 43. SMS 템플릿 관리 API 확정 (kakao_template 재사용)
+
+### 확정 내용
+- SMS 템플릿은 기존 `kakao_template` 테이블을 재사용한다.
+- SMS 템플릿 CRUD API가 제공된다.
+  - `GET /api/sms/templates` (옵션: `?active=0|1`)
+  - `POST /api/sms/templates`
+  - `PATCH /api/sms/templates/{template_id}`
+  - `DELETE /api/sms/templates/{template_id}`
+
+### 결과
+- 템플릿 생성/수정/삭제가 정상 동작하며,
+  - `active=1` 필터 조회 결과가 기대대로 동작함을 확인했다.
+
+---
+
+## 44. SMS 수동 발송 API 확장 – template_id 기반 메시지 확정
+
+### 확정 내용
+- `POST /api/sms/send` 요청에 `template_id`를 추가로 사용할 수 있다.
+  - 입력: `{ "event_id": number, "template_id": number|null, "message": string, "dry_run": boolean }`
+- `template_id`가 제공되면,
+  - `kakao_template`에서 해당 템플릿을 조회하고,
+  - `active=1`인 템플릿만 사용 가능하며,
+  - 템플릿의 `message_format`을 최종 발송 메시지로 확정한다.
+- 템플릿 관련 에러는 표준 규약으로 반환된다.
+  - 템플릿 없음: `TEMPLATE_NOT_FOUND` (404)
+  - 템플릿 비활성: `TEMPLATE_INACTIVE` (409)
+
+### 결과
+- `template_id`가 포함된 요청에서 응답에 `template_id`가 포함되어 반환됨을 확인했다.
+- `dry_run=true` 응답에서 `message_used` 필드로 최종 사용 메시지(템플릿 message_format)가 반환됨을 확인했다.
+
+---
+
+## 45. 이벤트 목록 조회 필터 확장 – status / cctv_id / level
+
+### 확정 내용
+- `GET /events` 목록 조회에서 필터 쿼리 파라미터를 지원한다.
+  - `status` (예: `NEW`, `RESOLVED`)
+  - `cctv_id` (정수)
+  - `level` (정수)
+- `limit/offset`은 기존과 동일하게 동작한다.
+
+### 결과
+- 아래 호출들이 정상 응답하며, 조건에 맞는 목록이 반환됨을 확인했다.
+  - `GET /events?status=NEW&limit=5&offset=0`
+  - `GET /events?cctv_id=1&level=2&limit=5&offset=0`
+
+---
+
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

@@ -717,3 +717,72 @@ WHERE id=14;
 ```
 
 ---
+
+## 54. SMS 템플릿 테이블 존재 확인
+### 목적
+- SMS 템플릿 저장 테이블 후보를 확인한다.
+### 결과
+- kakao_template 테이블 존재 확인.
+
+```bash
+docker compose exec -T db mysql -uroot -proot -D fire_db -e "
+SHOW TABLES LIKE '%template%';
+SHOW TABLES LIKE '%sms%';
+"
+```
+
+---
+
+## 55. SMS 템플릿 CRUD 검증
+### 목적
+- 템플릿 목록/생성/수정/삭제 및 active 필터 동작을 확인한다.
+### 결과
+- 템플릿 CRUD 및 active=1 필터 정상 동작 확인.
+
+```bash
+curl -s "http://localhost:8001/api/sms/templates"
+curl -s -X POST "http://localhost:8001/api/sms/templates" \
+  -H "Content-Type: application/json" \
+  -d '{"template_no":9001,"title":"SMS 경고(테스트)","message_format":"[경고] {camera_name} 에서 연기 의심 감지","is_auto_send":false,"active":true}'
+curl -s "http://localhost:8001/api/sms/templates?active=1"
+curl -s -X PATCH "http://localhost:8001/api/sms/templates/1" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"SMS 경고(테스트-수정)","active":false}'
+curl -s -X DELETE "http://localhost:8001/api/sms/templates/1"
+curl -s "http://localhost:8001/api/sms/templates"
+```
+
+---
+
+## 56. SMS 발송(template_id 적용) 검증
+### 목적
+- template_id 기반 메시지 적용 및 message_used 반환을 확인한다.
+### 결과
+- template_id 지정 시 message_used가 템플릿 message_format으로 반환됨.
+
+```bash
+docker compose restart backend-dev
+curl -s -X POST "http://localhost:8001/api/sms/templates" \
+  -H "Content-Type: application/json" \
+  -d '{"template_no":9002,"title":"SMS 템플릿(발송테스트)","message_format":"[테스트발송] camera={camera_name}","is_auto_send":false,"active":true}'
+curl -s -X POST "http://localhost:8001/api/sms/send" \
+  -H "Content-Type: application/json" \
+  -d '{"event_id":1,"template_id":2,"message":"무시될값","dry_run":true}'
+```
+
+---
+
+## 57. Events 목록 필터(status/level/cctv_id) 검증
+### 목적
+- GET /events에서 status, level, cctv_id 필터 동작을 확인한다.
+### 결과
+- 필터 적용 시 해당 조건에 맞는 이벤트 목록이 반환됨.
+
+```bash
+docker compose restart backend-dev
+curl -s "http://localhost:8001/events?limit=5&offset=0"
+curl -s "http://localhost:8001/events?status=NEW&limit=5&offset=0"
+curl -s "http://localhost:8001/events?cctv_id=1&level=2&limit=5&offset=0"
+```
+
+---

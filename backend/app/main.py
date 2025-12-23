@@ -10,7 +10,8 @@ from app.routers.cctv import router as cctv_router
 from app.routers.employees import router as employees_router
 from app.routers.sms_templates import router as sms_templates_router
 from app.routers.sms_send import router as sms_send_router
-
+from app.routers.ai_detections import router as ai_detections_router
+from app.services.event_session import start_session_monitor
 
 app = FastAPI()
 
@@ -22,7 +23,7 @@ app.include_router(cctv_router)
 app.include_router(employees_router)
 app.include_router(sms_templates_router)
 app.include_router(sms_send_router)
-
+app.include_router(ai_detections_router)
 
 def _code_from_status(status_code: int) -> str:
     return {
@@ -86,3 +87,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 @app.get("/")
 def root():
     return {"ok": True, "data": {"service": "fire-project-backend"}}
+
+@app.on_event("startup")
+def _startup():
+    start_session_monitor()

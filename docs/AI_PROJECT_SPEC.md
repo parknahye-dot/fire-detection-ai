@@ -779,3 +779,69 @@ fire-project/
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+## 49. 이벤트 세션 종료 기준(hold) 확정 – 10초
+
+### 확정 내용
+- 이벤트 세션 종료 기준(감지 끊김 hold 시간)을 `10초`로 고정했다.
+  - 환경변수: `EVENT_END_HOLD_SEC=10`
+
+### 결과
+- 컨테이너(`backend`, `backend-dev`)에서 `EVENT_END_HOLD_SEC=10`이 로딩되는 것을 확인했다.
+- AI 감지 입력 처리 후 `event_action_log`에 `RESOLVE` 및 `SUMMARY` 로그가 적재되는 것을 확인했다.
+  - `RESOLVE` : `{"source":"session","reason":"HOLD_EXPIRED_10s"}`
+  - `SUMMARY` : `{"source":"session","reason":"SESSION_END","hold_sec":10, ...}`
+
+---
+
+## 50. Docker Compose – 공통 env_file(.env) 적용 및 SMS 환경변수 고정
+
+### 확정 내용
+- `docker-compose.yml`에서 `backend`, `backend-dev`에 `env_file: [.env]`를 적용했다.
+- `.env`에 SMS 안전 기본값을 추가했다.
+  - `SMS_PROVIDER=stub`
+  - `SMS_REAL_ENABLED=0`
+  - `SMS_DRY_RUN_DEFAULT=1`
+  - `SMS_AUTO_ENABLED=1`
+  - `SMS_MANUAL_COOLDOWN_SEC=10`
+
+### 결과
+- 컨테이너 내부에서 위 환경변수가 기대값으로 노출되는 것을 확인했다.
+- `backend(8000)` / `backend-dev(8001)`의 OpenAPI 해시(`sha256sum`)가 동일함을 확인했다.
+
+---
+
+## 51. SMS 발송 로그(SEND_SMS) 적재 정책 확정 – 시도 1회당 로그 1건
+
+### 확정 내용
+- `event_action_log`에 `action_type='SEND_SMS'`로 SMS 발송 시도 결과를 적재한다.
+- `dry_run=true`이어도 “발송 시도”로 간주하여 로그를 적재한다.
+- 단, 멱등 차단(쿨다운 등)으로 요청이 “시도 자체를 하지 않는 경우”는 `SEND_SMS` 로그를 적재하지 않는다.
+
+### 결과
+- `POST /api/sms/send`를 3회 연속 호출했을 때:
+  - 첫 번째 요청만 `SEND_SMS` 로그가 1건 증가했다.
+  - 이후 요청은 `MANUAL_COOLDOWN`으로 차단되며, `SEND_SMS` 로그가 추가로 증가하지 않음을 확인했다.
+- 응답에서 쿨다운 관련 메타가 포함되어 반환됨을 확인했다.
+  - `block_reason=MANUAL_COOLDOWN`
+  - `cooldown_sec`
+  - `remaining_sec`
+  - `last_sent_at`
+
+---
+
+## 52. AUTO SMS 멱등 동작 검증 – 이벤트 기준 1회만 기록
+
+### 확정 내용
+- Level2 자동 발송(AUTO)은 이벤트 기준으로 1회만 시도/기록된다.
+- 동일 이벤트에서 level2 입력이 반복되어도 `SEND_SMS(AUTO)` 로그가 추가로 쌓이지 않는다.
+
+### 결과
+- 동일 이벤트(`event_id=23`)에 대해 level2 입력을 반복해도,
+  - `event_action_log`의 `SEND_SMS` + `mode=AUTO` 로그 카운트가 `1`로 유지됨을 확인했다.
+- `event_action_log` 최신 5개 조회에서 아래 최소 흐름이 함께 확인되었다.
+  - `CREATE` → `PROMOTE` → `SEND_SMS(AUTO)` → `RESOLVE` → `SUMMARY`
+
+---
+
+※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

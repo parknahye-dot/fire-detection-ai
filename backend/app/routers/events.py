@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.db import get_conn
-from app.services.sms import auto_send_sms_level2, insert_sms_action_log
+from app.services.sms import auto_send_sms_level2
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 
@@ -471,8 +471,7 @@ def create_event(payload: EventCreateIn):
 
                         # ✅ Level2에서만 자동 발송 트리거 + SEND_SMS 로그
                         if payload.level == 2:
-                            r = auto_send_sms_level2(cur, active_event_id, reason="PROMOTED_TO_LEVEL2")
-                            insert_sms_action_log(cur, active_event_id, "AUTO", r)
+                            auto_send_sms_level2(cur, active_event_id, reason="PROMOTED_TO_LEVEL2")
 
                         conn.commit()
                         return {
@@ -550,8 +549,7 @@ def create_event(payload: EventCreateIn):
 
                 # ✅ Level2에서만 자동 발송 트리거 + SEND_SMS 로그
                 if payload.level == 2:
-                    r = auto_send_sms_level2(cur, event_id, reason="CREATED_AS_LEVEL2")
-                    insert_sms_action_log(cur, event_id, "AUTO", r)
+                    auto_send_sms_level2(cur, event_id, reason="CREATED_AS_LEVEL2")
 
                 conn.commit()
                 return {

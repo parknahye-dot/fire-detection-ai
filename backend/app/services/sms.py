@@ -1,14 +1,31 @@
-# backend/app/services/sms.py
 import os
 import json
-from typing import Tuple, List, Dict, Any
+from datetime import datetime, timedelta
+from typing import Tuple, List, Dict, Any, Protocol, Optional
 
 from app.db import get_conn
 
 
+# =========================
+# 0) Env helpers
+# =========================
+def _env_bool(key: str, default: str = "0") -> bool:
+    return os.getenv(key, default).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def _env_int(key: str, default: str = "0") -> int:
+    try:
+        return int(os.getenv(key, default).strip())
+    except Exception:
+        return int(default)
+
+
+# =========================
+# 1) Targets (employees)
+# =========================
 def enabled_sms_targets(cur=None) -> Tuple[List[dict], List[dict]]:
     """
-    정책(B안):
+    정책:
     - employees.sms_enabled = 1 인 직원만 발송 대상
     - 자동/수동 공통 사용
     - cur가 주어지면 동일 트랜잭션에서 조회
@@ -27,11 +44,8 @@ def enabled_sms_targets(cur=None) -> Tuple[List[dict], List[dict]]:
             """
         )
         rows = cur.fetchall() or []
-
         targets_all = rows
-        # ✅ Row 타입/키 누락/NULL 대비: get() 사용
         targets_enabled = [r for r in rows if bool(r.get("sms_enabled"))]
-
         return targets_all, targets_enabled
 
     finally:
@@ -42,34 +56,79 @@ def enabled_sms_targets(cur=None) -> Tuple[List[dict], List[dict]]:
                 pass
 
 
-def sms_provider_send_stub(targets: List[dict], message: str) -> dict:
+# =========================
+# 2) Provider Interface
+# =========================
+class SmsProvider(Protocol):
+    name: str
+
+    def send(self, targets: List[dict], message: str) -> Dict[str, Any]:
+        """
+        Return dict result (must be JSON-serializable)
+        - NEVER raise for per-target failures; include them in result items.
+        - Can raise only for provider-level fatal errors (e.g., misconfig).
+        """
+        ...
+
+
+class StubSmsProvider:
+    name = "STUB"
+
+    def send(self, targets: List[dict], message: str) -> Dict[str, Any]:
+        sent = 0
+        items = []
+        for t in targets:
+            sent += 1
+            items.append(
+                {
+                    "employee_id": t.get("id"),
+                    "name": t.get("name"),
+                    "phone_number": t.get("phone_number"),
+                    "ok": True,
+                    "provider": self.name,
+                }
+            )
+        return {"provider": self.name, "sent": sent, "items": items}
+
+
+class RealSmsProvider:
     """
-    실제 SMS API 대신 Stub 발송 처리.
-    - 현재 단계에서는 실패 없이 전부 성공 처리
-    - 추후 상용 API 붙일 때 이 함수만 교체하면 됨
+    실서버 SMS API Provider (스켈레톤)
+    - 여기서 상용 API 호출 구현
+    - 단, SMS_REAL_ENABLED=1 이 아닌 한 절대 호출되지 않도록 외부에서 차단합니다.
     """
-    sent = 0
-    items = []
+    name = "REAL"
 
-    for t in targets:
-        sent += 1
-        items.append(
-            {
-                "employee_id": t.get("id"),
-                "name": t.get("name"),
-                "phone_number": t.get("phone_number"),
-                "ok": True,
-                "provider": "STUB",
-            }
-        )
-
-    return {"provider": "STUB", "sent": sent, "items": items}
+    def send(self, targets: List[dict], message: str) -> Dict[str, Any]:
+        raise NotImplementedError("RealSmsProvider is not implemented yet")
 
 
-def insert_sms_action_log(cur, event_id: int, mode: str, result: Dict[str, Any]):
+def get_sms_provider() -> SmsProvider:
+    """
+    Provider 선택 규칙:
+    - SMS_PROVIDER=stub|real (기본 stub)
+    - 단, SMS_REAL_ENABLED != 1 이면 real 선택이 와도 강제로 stub로 다운그레이드
+    """
+    provider = os.getenv("SMS_PROVIDER", "stub").strip().lower()
+    real_enabled = _env_bool("SMS_REAL_ENABLED", "0")  # 기본 차단
+
+    if provider == "real" and real_enabled:
+        return RealSmsProvider()
+
+    return StubSmsProvider()
+
+
+# =========================
+# 3) Logging (attempt only)
+# =========================
+def insert_sms_action_log(cur, event_id: int, mode: str, result: Dict[str, Any]) -> None:
     """
     mode: 'AUTO' | 'MANUAL'
-    result: 로그에 저장할 상세 dict
+    result: 로그에 저장할 상세 dict (JSON)
+
+    ✅ 근본 해결:
+    - JSON을 공백 없는 compact 형태로 저장(separators)해서
+      이후 LIKE/멱등 조건이 흔들리지 않게 만듭니다.
     """
     detail = {"source": "sms", "mode": mode, **(result or {})}
     cur.execute(
@@ -77,29 +136,213 @@ def insert_sms_action_log(cur, event_id: int, mode: str, result: Dict[str, Any])
         INSERT INTO event_action_log (event_id, action_type, action_by, detail)
         VALUES (%s, %s, %s, %s)
         """,
-        (event_id, "SEND_SMS", None, json.dumps(detail, ensure_ascii=False)),
+        (
+            event_id,
+            "SEND_SMS",
+            None,
+            json.dumps(detail, ensure_ascii=False, separators=(",", ":")),  # ✅ compact
+        ),
     )
 
 
+def send_sms(
+    *,
+    cur,
+    event_id: int,
+    mode: str,  # 'AUTO' | 'MANUAL'
+    message: str,
+    targets: List[dict],
+    dry_run: bool,
+    request_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    ✅ 단일 진입점:
+    - (AUTO/ MANUAL) "실제 발송 시도/드라이런 시도"에 대해서만 1회 로그를 남깁니다.
+    - 쿨다운 멱등처럼 '요청 자체를 무시'하는 경우(routers에서 차단)는 여기로 들어오지 않습니다.
+
+    안전 스위치:
+    - SMS_PROVIDER=stub|real (기본 stub)
+    - SMS_REAL_ENABLED=1 이 아닌 한 REAL 호출 금지
+    """
+    provider = get_sms_provider()
+    provider_name = getattr(provider, "name", "UNKNOWN")
+    real_enabled = _env_bool("SMS_REAL_ENABLED", "0")
+
+    result: Dict[str, Any] = {
+        "provider": provider_name,
+        "mode": mode,
+        "dry_run": bool(dry_run),
+        "real_enabled": bool(real_enabled),
+        "target_count": len(targets),
+        "sent": 0,
+        "items": [],
+    }
+    if request_id:
+        result["request_id"] = request_id
+
+    try:
+        # dry_run이면 절대 발송하지 않음 (대신 로그는 남김)
+        if dry_run:
+            result.update({"blocked": True, "block_reason": "DRY_RUN"})
+            return result
+
+        # provider가 REAL이어도, 안전 스위치가 OFF면 차단
+        if provider_name == "REAL" and not real_enabled:
+            result.update({"blocked": True, "block_reason": "REAL_DISABLED"})
+            return result
+
+        # 실제 provider send
+        r = provider.send(targets, message)
+        if isinstance(r, dict):
+            result.update(r)
+
+        # 최소 필드 보정
+        result.setdefault("provider", provider_name)
+        result.setdefault("items", [])
+        result.setdefault("sent", int(result.get("sent") or 0))
+        return result
+
+    except Exception as e:
+        # provider-level 예외도 result로 흡수해서 로그 남김
+        result.update({"ok": False, "error": str(e)})
+        return result
+
+    finally:
+        # ✅ 여기로 들어온 건 "시도"이므로 1회 로그 남김
+        insert_sms_action_log(cur, event_id, mode, result)
+
+
+# =========================
+# 4) Idempotency helpers
+# =========================
+def _like_mode(mode: str) -> str:
+    """
+    과거(공백 포함 JSON) + 신규(공백 없는 compact JSON) 모두 매칭되도록 느슨하게.
+    - 예: {"mode":"AUTO"...} / {"mode": "AUTO"...} 둘 다 잡힘
+    """
+    m = mode.upper()
+    return f'%"mode"%{m}%'
+
+
+def already_auto_sent(cur, event_id: int) -> bool:
+    """
+    AUTO SEND_SMS 멱등 체크.
+    - detail 텍스트에서 mode=AUTO 탐지 (공백 유무 무관)
+    """
+    cur.execute(
+        """
+        SELECT id
+        FROM event_action_log
+        WHERE event_id=%s
+          AND action_type='SEND_SMS'
+          AND detail LIKE %s
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (event_id, _like_mode("AUTO")),
+    )
+    return cur.fetchone() is not None
+
+
+def get_last_manual_send_at(cur, event_id: int) -> Optional[datetime]:
+    """
+    MANUAL 마지막 발송 로그의 created_at 반환.
+    - detail 텍스트에서 mode=MANUAL 탐지 (공백 유무 무관)
+    """
+    cur.execute(
+        """
+        SELECT created_at
+        FROM event_action_log
+        WHERE event_id=%s
+          AND action_type='SEND_SMS'
+          AND detail LIKE %s
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (event_id, _like_mode("MANUAL")),
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    v = row.get("created_at") if isinstance(row, dict) else row[0]
+    return v
+
+
+def manual_cooldown_blocked(cur, event_id: int, cooldown_sec: int) -> Tuple[bool, int, Optional[datetime]]:
+    """
+    쿨다운 멱등 판단:
+    - cooldown_sec <= 0 이면 차단하지 않음
+    - last_manual_send_at 이 cutoff 이후면 차단
+    반환: (blocked, remaining_sec, last_at)
+    """
+    if cooldown_sec <= 0:
+        return False, 0, None
+
+    last_at = get_last_manual_send_at(cur, event_id)
+    if not last_at:
+        return False, 0, None
+
+    now = datetime.utcnow()
+    cutoff = now - timedelta(seconds=cooldown_sec)
+
+    if last_at >= cutoff:
+        elapsed = int((now - last_at).total_seconds())
+        remaining = max(0, cooldown_sec - elapsed)
+        return True, remaining, last_at
+
+    return False, 0, last_at
+
+
+# =========================
+# 5) Auto send (level2)
+# =========================
 def auto_send_sms_level2(cur, event_id: int, reason: str) -> dict:
     """
-    Level 2 자동 발송 (현재는 dry-run)
-    - 대상 0명이어도 예외 던지지 않음(이벤트 처리 흐름 보존)
-    - 실제 발송/발송로그 DB는 다음 단계에서 확장
+    Level 2 자동 발송
+    - 대상 0명이어도 예외 던지지 않음
+    - SMS_AUTO_ENABLED=1일 때만 시도
+    - 기본은 dry_run=True 유지(실발송 위험 제거)
+    - ✅ 멱등: event_id 기준 AUTO는 1회만 시도
     """
-    auto_enabled = os.getenv("SMS_AUTO_ENABLED", "1") == "1"
+    auto_enabled = _env_bool("SMS_AUTO_ENABLED", "1")
     if not auto_enabled:
         return {"auto_enabled": False, "event_id": event_id, "sent": 0, "reason": reason, "dry_run": True}
 
+    # ✅ AUTO 멱등 가드
+    if already_auto_sent(cur, event_id):
+        return {
+            "auto_enabled": True,
+            "event_id": event_id,
+            "sent": 0,
+            "dry_run": True,
+            "blocked": True,
+            "block_reason": "ALREADY_AUTO_SENT",
+            "reason": reason,
+        }
+
     targets_all, targets_enabled = enabled_sms_targets(cur=cur)
 
-    return {
-        "auto_enabled": True,
-        "event_id": event_id,
-        "target_total": len(targets_all),
-        "target_enabled": len(targets_enabled),
-        "sent": 0,  # dry-run
-        "skipped_disabled": len(targets_all) - len(targets_enabled),
-        "reason": reason,
-        "dry_run": True,  # ✅ 명시
-    }
+    message = f"[AUTO] Fire alert(level2). reason={reason} event_id={event_id}"
+    dry_run = _env_bool("SMS_DRY_RUN_DEFAULT", "1")
+
+    r = send_sms(
+        cur=cur,
+        event_id=event_id,
+        mode="AUTO",
+        message=message,
+        targets=targets_enabled,
+        dry_run=dry_run,
+        request_id=None,
+    )
+
+    r.update(
+        {
+            "auto_enabled": True,
+            "event_id": event_id,
+            "target_total": len(targets_all),
+            "target_enabled": len(targets_enabled),
+            "skipped_disabled": len(targets_all) - len(targets_enabled),
+            "reason": reason,
+        }
+    )
+    return r

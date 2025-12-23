@@ -21,12 +21,23 @@ services:
     image: fire-backend:dev
     ports:
       - "8000:8000"
+    env_file:
+      - .env
     environment:
       DB_HOST: db
       DB_PORT: "3306"
       DB_USER: root
       DB_PASSWORD: root
       DB_NAME: fire_db
+
+      # ===== SMS 안전 기본값(없으면 이 값으로 동작) =====
+      SMS_PROVIDER: "stub"
+      SMS_REAL_ENABLED: "0"
+      SMS_DRY_RUN_DEFAULT: "1"
+      SMS_AUTO_ENABLED: "1"
+
+      # ===== 이벤트 세션 종료 기준(초) =====
+      EVENT_END_HOLD_SEC: "10"
     depends_on:
       db:
         condition: service_healthy
@@ -39,12 +50,23 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
     ports:
       - "8001:8001"
+    env_file:
+      - .env
     environment:
       DB_HOST: db
       DB_PORT: "3306"
       DB_USER: root
       DB_PASSWORD: root
       DB_NAME: fire_db
+
+      # ===== SMS 안전 기본값(없으면 이 값으로 동작) =====
+      SMS_PROVIDER: "stub"
+      SMS_REAL_ENABLED: "0"
+      SMS_DRY_RUN_DEFAULT: "1"
+      SMS_AUTO_ENABLED: "1"
+
+      # ===== 이벤트 세션 종료 기준(초) =====
+      EVENT_END_HOLD_SEC: "10"
     volumes:
       - ./backend/app:/app/app
     depends_on:

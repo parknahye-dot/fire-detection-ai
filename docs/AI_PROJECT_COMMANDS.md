@@ -830,3 +830,117 @@ SELECT action_type, detail FROM event_action_log WHERE event_id=21 ORDER BY id D
 ```
 
 ---
+
+---
+
+## 61. SMS 자동 발송(AUTO) 멱등 검증 (level2)
+### 목적
+- 동일 이벤트(event_id)에 대해 AUTO SEND_SMS가 1회만 기록되는지 확인한다.
+### 결과
+- 동일 CCTV / 동일 event_id에서 AUTO SEND_SMS 로그가 1건만 유지됨.
+
+```bash
+for i in 1 2 3; do
+  curl -s -X POST http://localhost:8001/api/events     -H "Content-Type: application/json"     -d '{"cctv_id":1,"level":2,"event_type":"FIRE","detected_at":"2025-01-01T00:00:00"}'
+done
+
+docker compose exec -T db mysql -uroot -proot fire_db -e "
+SELECT COUNT(*) AS auto_cnt
+FROM event_action_log
+WHERE event_id=23
+  AND action_type='SEND_SMS'
+  AND detail LIKE '%"mode":"AUTO"%';
+"
+```
+
+---
+
+## 62. SMS 수동 발송(MANUAL) 쿨다운 멱등 검증
+### 목적
+- 동일 event_id에 대해 MANUAL 발송 요청이 쿨다운 시간 내 중복 기록되지 않음을 확인한다.
+### 결과
+- 최초 1회만 SEND_SMS 로그 적재, 이후 요청은 MANUAL_COOLDOWN 차단.
+
+```bash
+for i in 1 2 3; do
+  curl -s -X POST http://localhost:8001/api/sms/send     -H "Content-Type: application/json"     -d '{"event_id":18,"message":"test manual","dry_run":true}'
+done
+
+docker compose exec -T db mysql -uroot -proot fire_db -e "
+SELECT COUNT(*) AS cnt
+FROM event_action_log
+WHERE event_id=18
+  AND action_type='SEND_SMS'
+  AND detail LIKE '%"mode":"MANUAL"%';
+"
+```
+
+---
+
+## 63. SMS 안전 환경변수(.env) 고정
+### 목적
+- 실서버 오발송을 방지하기 위한 기본 안전값을 고정한다.
+### 결과
+- backend / backend-dev 모두 동일 환경변수 적용 확인.
+
+```bash
+cat >> .env <<'EOF'
+SMS_PROVIDER=stub
+SMS_REAL_ENABLED=0
+SMS_DRY_RUN_DEFAULT=1
+SMS_AUTO_ENABLED=1
+SMS_MANUAL_COOLDOWN_SEC=10
+EVENT_END_HOLD_SEC=10
+EOF
+
+docker compose up -d --no-deps --force-recreate backend backend-dev
+docker compose exec -T backend-dev sh -lc 'env | grep -E "SMS_|EVENT_END_HOLD_SEC"'
+```
+
+---
+
+## 64. 세션 종료(HOLD 10s) + SUMMARY 로그 검증
+### 목적
+- 이벤트 감지 종료 후 HOLD 10초 경과 시 RESOLVE + SUMMARY 로그가 생성되는지 확인한다.
+### 결과
+- RESOLVE → SUMMARY 순으로 로그 적재 확인.
+
+```bash
+curl -s -X POST http://localhost:8001/api/ai/detections   -H "Content-Type: application/json"   -d '{"cctv_id":1,"level":2,"event_type":"FIRE","detected_at":"2025-01-01T00:00:00","boxes":[]}'
+
+docker compose exec -T db mysql -uroot -proot fire_db -e "
+SELECT action_type, detail
+FROM event_action_log
+WHERE event_id=(SELECT id FROM event WHERE cctv_id=1 ORDER BY id DESC LIMIT 1)
+ORDER BY id DESC LIMIT 5;
+"
+```
+
+---
+
+## 65. backend / backend-dev OpenAPI 동기화 검증
+### 목적
+- 운영/개발 서버의 API 스펙이 동일한지 확인한다.
+### 결과
+- openapi.json 해시 동일 확인.
+
+```bash
+curl -s http://localhost:8001/openapi.json | sha256sum
+curl -s http://localhost:8000/openapi.json | sha256sum
+```
+
+---
+
+## 66. 현 상태 요약
+### 목적
+- 현재까지 확정된 시스템 동작을 요약한다.
+### 결과
+- 이벤트/세션/SMS 멱등 로직이 모두 안정화됨.
+
+```text
+- AUTO SEND_SMS: event_id 기준 1회
+- MANUAL SEND_SMS: 쿨다운 기반 멱등
+- EVENT_END_HOLD_SEC=10 고정
+- RESOLVE + SUMMARY 세션 종료 로그 확정
+- SMS 기본 정책: stub + dry_run
+```

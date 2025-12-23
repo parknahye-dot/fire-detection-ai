@@ -38,6 +38,11 @@ services:
 
       # ===== 이벤트 세션 종료 기준(초) =====
       EVENT_END_HOLD_SEC: "10"
+
+      # ===== 파일 저장 루트(컨테이너) =====
+      DATA_ROOT: "/data"
+    volumes:
+      - ./data:/data
     depends_on:
       db:
         condition: service_healthy
@@ -67,8 +72,12 @@ services:
 
       # ===== 이벤트 세션 종료 기준(초) =====
       EVENT_END_HOLD_SEC: "10"
+
+      # ===== 파일 저장 루트(컨테이너) =====
+      DATA_ROOT: "/data"
     volumes:
       - ./backend/app:/app/app
+      - ./data:/data
     depends_on:
       db:
         condition: service_healthy

@@ -845,3 +845,34 @@ fire-project/
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+---
+
+## 53. 이벤트 대표 이미지(Snapshot) 업로드/조회 API 추가 및 검증 (backend-dev)
+
+### 확정 내용
+- 이벤트 대표 이미지(snapshot) 업로드/조회 API를 추가했다.
+  - `POST /api/events/{event_id}/snapshot` : multipart/form-data 업로드
+  - `GET  /api/events/{event_id}/snapshot` : `image/jpeg`로 파일 응답
+
+- 저장 정책(현재 구현)
+  - 저장 경로: `data/events/{event_id}/snapshot.jpg`
+  - 업로드 파일 타입은 `image/jpeg`만 허용한다.
+  - 동일 이벤트에 대해 업로드 시 `snapshot.jpg`를 덮어쓴다.
+
+- 서버 의존성/구현 보강
+  - `fastapi.File` 미임포트로 인해 `NameError: File is not defined`가 발생하던 문제를 수정했다.
+  - multipart 처리를 위해 `python-multipart` 의존성이 필요하며, 미설치 상태에서는 FastAPI가 라우트 등록 단계에서 `Form data requires "python-multipart" to be installed.` 런타임 에러를 발생시킨다.
+  - 위 의존성 적용 후 OpenAPI에 `/api/events/{event_id}/snapshot` 경로가 정상 등록되는 것을 확인했다.
+
+### 결과
+- `POST /api/events/26/snapshot` 업로드 성공 응답을 확인했다.
+  - 응답: `{"ok":true,"data":{"event_id":26,"saved":true}}`
+- 파일 저장을 확인했다.
+  - 파일: `~/Projects/fire-project/data/events/26/snapshot.jpg`
+- `GET /api/events/26/snapshot`으로 이미지 파일을 내려받을 수 있음을 확인했다.
+  - `curl ... -o /tmp/out.jpg` 결과가 JPEG로 판별되었다.
+
+---
+
+※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

@@ -5,7 +5,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Dict, Optional, Any, List
+from typing import Dict, Optional, List
 
 from app.db import get_conn
 from app.services.sms import auto_send_sms_level2
@@ -71,7 +71,27 @@ def _resolve_event(cur, event_id: int, reason: str) -> None:
 
 
 def _summary_event(cur, event_id: int, payload: dict) -> None:
+    # 1) SUMMARY 로그는 기존대로 남김
     _insert_action_log(cur, event_id, "SUMMARY", {"source": "session", **payload})
+
+    # 2) 파일 저장(클립) placeholder(meta) 1회 저장
+    # - 파일 저장 실패가 세션 처리(RESOLVE/SUMMARY)를 깨면 안 되므로 예외는 삼킴
+    try:
+        from app.services.storage import save_clip_meta_if_absent
+
+        hold_sec = _env_int("EVENT_END_HOLD_SEC", "10")
+
+        meta = {
+            "source": "session",
+            "reason": payload.get("reason", "SESSION_END"),
+            "hold_sec": hold_sec,
+            "storage_policy": "clip_20s_before_after_extend",
+            "note": "placeholder_only_until_clip_input_is_ready",
+        }
+        save_clip_meta_if_absent(event_id, meta)
+    except Exception:
+        # 의도: 저장 실패는 운영/시연 안전을 위해 세션 로직에 영향 주지 않음
+        pass
 
 
 # =========================
@@ -158,7 +178,10 @@ def upsert_detection(
                             active_event_type=active_type,
                         )
 
-                    return {"ok": True, "data": {"event_id": active_event_id, "action": "PROMOTED", "level": level, "status": "NEW"}}
+                    return {
+                        "ok": True,
+                        "data": {"event_id": active_event_id, "action": "PROMOTED", "level": level, "status": "NEW"},
+                    }
 
                 # NOOP
                 conn.commit()
@@ -208,6 +231,23 @@ def upsert_detection(
             if level == 2:
                 auto_send_sms_level2(cur, event_id, reason="CREATED_AS_LEVEL2")
 
+            # ✅ 대표 이미지(placeholder meta) 1회 저장 (멱등)
+            try:
+                from app.services.storage import save_snapshot_meta_if_absent
+
+                save_snapshot_meta_if_absent(
+                    event_id,
+                    {
+                        "source": "session",
+                        "reason": "CREATED",
+                        "storage_policy": "representative_image_1_placeholder_only",
+                        "note": "placeholder_only_until_image_input_is_ready",
+                    },
+                )
+            except Exception:
+                # 저장 실패가 이벤트 생성 자체를 깨면 안 됨
+                pass
+
             conn.commit()
 
             with _lock:
@@ -219,7 +259,10 @@ def upsert_detection(
                     active_event_type=event_type,
                 )
 
-            return {"ok": True, "data": {"event_id": event_id, "event_code": event_code, "action": "CREATED", "level": level, "status": "NEW"}}
+            return {
+                "ok": True,
+                "data": {"event_id": event_id, "event_code": event_code, "action": "CREATED", "level": level, "status": "NEW"},
+            }
 
     except Exception as e:
         try:

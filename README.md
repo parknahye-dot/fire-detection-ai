@@ -27,7 +27,7 @@ docker compose up -d --build
 # 상태 확인
 docker compose ps
 
-# 로그
+# 로그(개발용)
 docker compose logs -f backend-dev
 ```
 
@@ -68,6 +68,7 @@ EVENT_END_HOLD_SEC=10
 - `SMS_REAL_ENABLED=0` : REAL Provider 강제 차단
 - `SMS_DRY_RUN_DEFAULT=1` : AUTO 기본 드라이런
 - `SMS_MANUAL_COOLDOWN_SEC=10` : 수동 발송 연타 방지(멱등/쿨다운)
+- `EVENT_END_HOLD_SEC=10` : 감지 끊김(hold) 기준 시간(초)
 
 ---
 
@@ -81,16 +82,36 @@ EVENT_END_HOLD_SEC=10
 대표 엔드포인트
 
 - `GET /api/health`
-- `POST /api/events`
+- `GET /api/health/db`
+- `POST /api/ai/detections` (AI 연동 입력, 내부적으로 이벤트 세션 로직 처리)
+
+이벤트 조회/관리
+
+- `GET /api/events` / `GET /api/events/{event_id}`
+- `GET /api/events/active?cctv_id=...`
+- `GET /api/events/active/list?group_no=...`
 - `POST /api/events/active/resolve?cctv_id=...`
 - `POST /api/events/{event_id}/resolve`
-- `GET /api/events` / `GET /api/events/{event_id}`
-- `GET /api/events/active?cctv_id=...` / `GET /api/events/active/list?group_no=...`
-- `POST /api/ai/detections` (AI 연동 입력, 내부적으로 이벤트 세션 로직을 타도록 구성)
+
+이벤트 스냅샷(대표 이미지)
+
+- `POST /api/events/{event_id}/snapshot` (multipart/form-data 업로드, JPEG만)
+- `GET  /api/events/{event_id}/snapshot` (image/jpeg 반환)
+
+SMS
+
 - `POST /api/sms/send` (수동 SMS 발송: CCTV 상세 화면 버튼용)
-- `GET/POST/PUT/DELETE /api/sms/templates` (문자 템플릿 CRUD)
-- `GET/POST/PUT/DELETE /api/employees` (직원/전화번호 및 sms_enabled 관리)
-- `GET /api/groups/...`, `GET/POST/... /api/cctv/...` (그룹/카메라 관리)
+- `GET/POST/PATCH/DELETE /api/sms/templates` (문자 템플릿 CRUD)
+
+직원(발송 대상)
+
+- `GET/POST/PATCH/DELETE /api/employees`
+- `PATCH /api/employees/{employee_id}/sms-enabled` (발송 여부 토글)
+
+기타
+
+- `GET /api/groups/{group_no}/grid` (4x4 그리드)
+- `GET/POST /api/cctv`, `DELETE /api/cctv/{cctv_id}`
 
 OpenAPI
 
@@ -107,7 +128,14 @@ OpenAPI
 - `PROMOTE` : level 1 → 2 승격
 - `SEND_SMS` : AUTO/MANUAL 발송 **시도** 로그(성공/실패/차단/드라이런 포함)
 - `RESOLVE` : 종료 처리
-- `SUMMARY` : 세션 종료 요약 (storage policy 포함)
+- `SUMMARY` : 세션 종료 요약(hold_sec, final_level, storage_policy 등)
+
+### 세션 종료(hold) 동작
+- AI 입력(`/api/ai/detections`)이 들어오면 CCTV별 in-memory 세션의 `last_seen_at`이 갱신됩니다.
+- `EVENT_END_HOLD_SEC` 동안 추가 감지가 없으면 **background monitor**가:
+  - `RESOLVE` 로그 적재 + 이벤트 상태 `RESOLVED` 처리
+  - `SUMMARY` 로그 적재
+  - 스토리지 placeholder(meta) 생성(클립 메타 등)
 
 ### AUTO (Level2)
 - Level2 생성/승격 시 `auto_send_sms_level2()` 호출
@@ -123,13 +151,33 @@ OpenAPI
 ## Storage Policy (정책 요약)
 
 - 이벤트당 저장:
-  - 대표 이미지 1장
+  - 대표 이미지 1장(스냅샷)
   - 클립 1개: **이벤트 20초 전~후**(지속 시 연장)
 - 종료 기준(hold):
   - 감지 끊김 기준 **10초** (`EVENT_END_HOLD_SEC=10`)
 - 로그:
-  - 기본 4~5종(CREATE / PROMOTE / RESOLVE / SUMMARY / SEND_SMS)
+  - 기본 4~5종(CREATE / PROMOTE / SEND_SMS / RESOLVE / SUMMARY)
   - 추가 주기 로그는 디버그 모드에서만(향후 확장)
+
+### 로컬 파일 저장 위치(현재 구현)
+- `./data/events/{event_id}/snapshot.jpg`
+- `./data/events/{event_id}/snapshot.meta.json`
+- `./data/events/{event_id}/clip.meta.json` (클립 입력 준비 전 placeholder)
+
+---
+
+## Upload (multipart) 주의사항
+
+`POST /api/events/{event_id}/snapshot`는 multipart 처리가 필요하므로 **python-multipart**가 설치되어 있어야 합니다.
+
+- 설치 후에는 이미지 재빌드/재기동이 필요합니다.
+
+예시(로컬):
+
+```bash
+# backend/requirements.txt에 python-multipart 추가 후
+docker compose up -d --build backend backend-dev
+```
 
 ---
 
@@ -139,6 +187,12 @@ OpenAPI
 fire-project/
 ├─ docker-compose.yml
 ├─ .env                        # env_file로 주입(안전 기본값 포함)
+├─ data/
+│  └─ events/
+│     └─ {event_id}/
+│        ├─ snapshot.jpg
+│        ├─ snapshot.meta.json
+│        └─ clip.meta.json
 ├─ backend/
 │  ├─ Dockerfile
 │  ├─ requirements.txt
@@ -146,10 +200,13 @@ fire-project/
 │     ├─ main.py
 │     ├─ db.py
 │     ├─ services/
+│     │  ├─ event_session.py   # 세션/hold 종료(background monitor)
+│     │  ├─ storage.py         # data/events/* 저장/조회
 │     │  └─ sms.py             # Provider + send_sms + 멱등(AUTO/MANUAL) 핵심
 │     └─ routers/
 │        ├─ health.py
-│        ├─ events.py
+│        ├─ ai_detections.py   # /api/ai/detections
+│        ├─ events.py          # 이벤트 조회/스냅샷 GET/POST 포함
 │        ├─ groups.py
 │        ├─ cctv.py
 │        ├─ employees.py
@@ -166,13 +223,13 @@ fire-project/
 ## Documentation
 
 - **docs/AI_PROJECT_SPEC.md**  
-  프로젝트 정책 및 상태를 시간 순서로 누적한 기준 문서 (AS-IS)
+  프로젝트 정책 및 상태를 시간 순서로 누적한 기준 문서(AS-IS)
 
 - **docs/AI_PROJECT_COMMANDS.md**  
-  정상 동작이 확인된 명령어만 누적 기록 (성공/검증 기준)
+  정상 동작이 확인된 명령어만 누적 기록(성공/검증 기준)
 
 - **docs/AI_PROJECT_FUNCTIONAL_SPEC.md**  
-  전체 시스템 기능 정의 문서 (개념 고정)
+  전체 시스템 기능 정의 문서(개념 고정)
 
 ---
 

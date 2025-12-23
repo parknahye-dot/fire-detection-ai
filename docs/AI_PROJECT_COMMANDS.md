@@ -944,3 +944,46 @@ curl -s http://localhost:8000/openapi.json | sha256sum
 - RESOLVE + SUMMARY 세션 종료 로그 확정
 - SMS 기본 정책: stub + dry_run
 ```
+
+---
+
+## 67. 이벤트 스냅샷 업로드 API 검증
+### 목적
+- 이벤트에 JPEG 스냅샷을 업로드하고 파일 저장을 확인한다.
+### 결과
+- data/events/{event_id}/snapshot.jpg 생성 확인.
+
+```bash
+python3 - <<'PY'
+import base64, pathlib
+b64 = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/"
+    "2wCEAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAQABADASIAAhEBAxEB/8QA"
+    "FAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhADEAAAAKAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAQUCq//EABQRAQAAAAAA"
+    "AAAAAAAAAAAAAD/2gAIAQMBAT8Bp//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bp//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEABj8Cp//Z"
+)
+b64 += "=" * (-len(b64) % 4)
+p = pathlib.Path("/tmp/tiny.jpg")
+p.write_bytes(base64.b64decode(b64))
+print(p, p.stat().st_size)
+PY
+
+curl -s -X POST "http://localhost:8001/api/events/26/snapshot" \
+  -F "file=@/tmp/tiny.jpg;type=image/jpeg"
+ls -la ~/Projects/fire-project/data/events/26/snapshot.jpg
+```
+
+---
+
+## 68. 이벤트 스냅샷 조회 API 검증
+### 목적
+- 업로드된 스냅샷을 GET으로 다운로드할 수 있는지 확인한다.
+### 결과
+- image/jpeg 응답 및 파일 내용 정상.
+
+```bash
+curl -I "http://localhost:8001/api/events/26/snapshot"
+curl -s "http://localhost:8001/api/events/26/snapshot" -o /tmp/out.jpg
+file /tmp/out.jpg
+ls -la /tmp/out.jpg
+```

@@ -1,17 +1,72 @@
 # backend/app/routers/events.py
 import os
-import json
 import uuid
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, UploadFile, File, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.db import get_conn
 from app.services.sms import auto_send_sms_level2
+from app.services.storage import get_snapshot_path
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 
 
+# =========================
+# Internal helpers
+# =========================
+def _ensure_event_exists(event_id: int) -> None:
+    """
+    이벤트 존재 최소 확인만 수행 (DB 스키마 추측 금지)
+    - 존재하지 않으면 404
+    """
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM event WHERE id=%s", (event_id,))
+            if not cur.fetchone():
+                raise HTTPException(
+                    status_code=404,
+                    detail={
+                        "ok": False,
+                        "error": {
+                            "code": "EVENT_NOT_FOUND",
+                            "message": "event not found",
+                            "details": {"event_id": event_id},
+                        },
+                    },
+                )
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _ensure_snapshot_exists(event_id: int):
+    p = get_snapshot_path(event_id)
+    if not p.exists():
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "ok": False,
+                "error": {
+                    "code": "SNAPSHOT_NOT_FOUND",
+                    "message": "snapshot not found",
+                    "details": {"event_id": event_id},
+                },
+            },
+        )
+    return p
+
+
+# =========================
+# Active events
+# =========================
 @router.get("/active/list")
 def list_active_events(group_no: int):
     """
@@ -26,7 +81,6 @@ def list_active_events(group_no: int):
     if group_no < 1 or group_no > 16:
         raise HTTPException(status_code=400, detail="group_no must be between 1 and 16")
 
-    # ✅ 최신 기준 통일: status='NEW' 중 "항상 id DESC (MAX(id))" 1건
     sql = """
     SELECT
       c.id         AS cctv_id,
@@ -107,7 +161,6 @@ def get_active_event(cctv_id: int):
     if cctv_id < 1:
         raise HTTPException(status_code=400, detail="cctv_id must be >= 1")
 
-    # ✅ 최신 기준 통일: ORDER BY e.id DESC LIMIT 1
     sql = """
     SELECT
       c.id           AS cctv_id,
@@ -172,6 +225,9 @@ def get_active_event(cctv_id: int):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# =========================
+# Event detail / list
+# =========================
 @router.get("/{event_id}")
 def get_event_detail(event_id: int, log_limit: int = 20):
     """
@@ -229,9 +285,12 @@ def get_event_detail(event_id: int, log_limit: int = 20):
                     raise HTTPException(
                         status_code=404,
                         detail={
-                            "code": "EVENT_NOT_FOUND",
-                            "message": "event not found",
-                            "details": {"event_id": event_id},
+                            "ok": False,
+                            "error": {
+                                "code": "EVENT_NOT_FOUND",
+                                "message": "event not found",
+                                "details": {"event_id": event_id},
+                            },
                         },
                     )
 
@@ -269,13 +328,13 @@ def get_event_detail(event_id: int, log_limit: int = 20):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("")
+@router.get("/")
 def list_events(
     limit: int = 50,
     offset: int = 0,
-    status: str | None = None,
-    level: int | None = None,
-    cctv_id: int | None = None,
+    status: Optional[str] = None,
+    level: Optional[int] = None,
+    cctv_id: Optional[int] = None,
 ):
     """
     이벤트 목록 조회(E-6)
@@ -383,6 +442,9 @@ def list_events(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# =========================
+# Create event (legacy/manual) - 유지
+# =========================
 class EventCreateIn(BaseModel):
     cctv_id: int = Field(..., ge=1)
     level: int = Field(..., ge=1, le=2)  # 1=경고, 2=화재
@@ -392,7 +454,7 @@ class EventCreateIn(BaseModel):
     boxes: list[dict] = Field(default_factory=list)
 
 
-@router.post("")
+@router.post("/")
 def create_event(payload: EventCreateIn):
     """
     이벤트 생성(A단계: 세션 최소 로직)
@@ -412,173 +474,130 @@ def create_event(payload: EventCreateIn):
     conn = None
     try:
         conn = get_conn()
-        try:
-            with conn.cursor() as cur:
-                # A단계 레이스 방지: CCTV 단위 직렬화
-                cur.execute("START TRANSACTION")
+        with conn.cursor() as cur:
+            cur.execute("START TRANSACTION")
 
-                # CCTV 존재 확인 (+ row lock)
-                cur.execute("SELECT id FROM cctv WHERE id=%s FOR UPDATE", (payload.cctv_id,))
-                if not cur.fetchone():
-                    raise HTTPException(
-                        status_code=404,
-                        detail={
+            cur.execute("SELECT id FROM cctv WHERE id=%s FOR UPDATE", (payload.cctv_id,))
+            if not cur.fetchone():
+                raise HTTPException(
+                    status_code=404,
+                    detail={
+                        "ok": False,
+                        "error": {
                             "code": "CCTV_NOT_FOUND",
                             "message": "cctv not found",
                             "details": {"cctv_id": payload.cctv_id},
                         },
-                    )
-
-                # ✅ 최신 기준 통일: CCTV 기준 active(status='NEW')는 항상 id DESC 1건 (+ lock)
-                cur.execute(
-                    """
-                    SELECT id, level
-                    FROM event
-                    WHERE cctv_id=%s AND status='NEW'
-                    ORDER BY id DESC
-                    LIMIT 1
-                    FOR UPDATE
-                    """,
-                    (payload.cctv_id,),
-                )
-                active = cur.fetchone()
-
-                if active:
-                    active_event_id = active["id"] if isinstance(active, dict) else active[0]
-                    active_level = int(active["level"] if isinstance(active, dict) else active[1])
-
-                    # level 승격만 허용
-                    if payload.level > active_level:
-                        # ✅ 승격 시 level만 업데이트 (detected_at/confidence 갱신 금지)
-                        cur.execute(
-                            "UPDATE event SET level=%s WHERE id=%s",
-                            (payload.level, active_event_id),
-                        )
-
-                        # action log: PROMOTE
-                        cur.execute(
-                            """
-                            INSERT INTO event_action_log (event_id, action_type, action_by, detail)
-                            VALUES (%s, %s, %s, %s)
-                            """,
-                            (
-                                active_event_id,
-                                "PROMOTE",
-                                None,
-                                f'{{"source":"POST /events","from_level":{active_level},"to_level":{payload.level}}}',
-                            ),
-                        )
-
-                        # ✅ Level2에서만 자동 발송 트리거 + SEND_SMS 로그
-                        if payload.level == 2:
-                            auto_send_sms_level2(cur, active_event_id, reason="PROMOTED_TO_LEVEL2")
-
-                        conn.commit()
-                        return {
-                            "ok": True,
-                            "data": {
-                                "event_id": active_event_id,
-                                "action": "PROMOTED",
-                                "level": payload.level,
-                                "status": "NEW",
-                            },
-                        }
-
-                    # ✅ NOOP: DB 업데이트 없음 (detected_at/confidence 갱신 금지)
-                    conn.commit()
-                    return {
-                        "ok": True,
-                        "data": {
-                            "event_id": active_event_id,
-                            "action": "NOOP",
-                            "level": active_level,
-                            "status": "NEW",
-                        },
-                    }
-
-                # active 없음 → 신규 이벤트 생성
-                event_code = str(uuid.uuid4())
-
-                cur.execute(
-                    """
-                    INSERT INTO event (event_code, cctv_id, level, event_type, confidence, detected_at, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'NEW')
-                    """,
-                    (
-                        event_code,
-                        payload.cctv_id,
-                        payload.level,
-                        payload.event_type,
-                        payload.confidence,
-                        payload.detected_at.replace("T", " "),
-                    ),
-                )
-                event_id = cur.lastrowid
-
-                # action log: CREATE
-                cur.execute(
-                    """
-                    INSERT INTO event_action_log (event_id, action_type, action_by, detail)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (
-                        event_id,
-                        "CREATE",
-                        None,
-                        f'{{"source":"POST /events","level":{payload.level},"event_type":"{payload.event_type}"}}',
-                    ),
+                    },
                 )
 
-                # event_box (선택)
-                for b in payload.boxes:
+            cur.execute(
+                """
+                SELECT id, level
+                FROM event
+                WHERE cctv_id=%s AND status='NEW'
+                ORDER BY id DESC
+                LIMIT 1
+                FOR UPDATE
+                """,
+                (payload.cctv_id,),
+            )
+            active = cur.fetchone()
+
+            if active:
+                active_event_id = active["id"] if isinstance(active, dict) else active[0]
+                active_level = int(active["level"] if isinstance(active, dict) else active[1])
+
+                if payload.level > active_level:
+                    cur.execute("UPDATE event SET level=%s WHERE id=%s", (payload.level, active_event_id))
                     cur.execute(
                         """
-                        INSERT INTO event_box (event_id, x1, y1, x2, y2, label, score)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        INSERT INTO event_action_log (event_id, action_type, action_by, detail)
+                        VALUES (%s, %s, %s, %s)
                         """,
                         (
-                            event_id,
-                            int(b.get("x1", 0)),
-                            int(b.get("y1", 0)),
-                            int(b.get("x2", 0)),
-                            int(b.get("y2", 0)),
-                            str(b.get("label", "FIRE"))[:20],
-                            float(b.get("score", 0.0)),
+                            active_event_id,
+                            "PROMOTE",
+                            None,
+                            f'{{"source":"POST /events","from_level":{active_level},"to_level":{payload.level}}}',
                         ),
                     )
 
-                # ✅ Level2에서만 자동 발송 트리거 + SEND_SMS 로그
-                if payload.level == 2:
-                    auto_send_sms_level2(cur, event_id, reason="CREATED_AS_LEVEL2")
+                    if payload.level == 2:
+                        auto_send_sms_level2(cur, active_event_id, reason="PROMOTED_TO_LEVEL2")
+
+                    conn.commit()
+                    return {"ok": True, "data": {"event_id": active_event_id, "action": "PROMOTED", "level": payload.level, "status": "NEW"}}
 
                 conn.commit()
-                return {
-                    "ok": True,
-                    "data": {
-                        "event_id": event_id,
-                        "event_code": event_code,
-                        "action": "CREATED",
-                        "level": payload.level,
-                        "status": "NEW",
-                    },
-                }
+                return {"ok": True, "data": {"event_id": active_event_id, "action": "NOOP", "level": active_level, "status": "NEW"}}
 
-        except HTTPException:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            raise
-        except Exception:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            raise
+            event_code = str(uuid.uuid4())
+            cur.execute(
+                """
+                INSERT INTO event (event_code, cctv_id, level, event_type, confidence, detected_at, status)
+                VALUES (%s, %s, %s, %s, %s, %s, 'NEW')
+                """,
+                (
+                    event_code,
+                    payload.cctv_id,
+                    payload.level,
+                    payload.event_type,
+                    payload.confidence,
+                    payload.detected_at.replace("T", " "),
+                ),
+            )
+            event_id = cur.lastrowid
+
+            cur.execute(
+                """
+                INSERT INTO event_action_log (event_id, action_type, action_by, detail)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (
+                    event_id,
+                    "CREATE",
+                    None,
+                    f'{{"source":"POST /events","level":{payload.level},"event_type":"{payload.event_type}"}}',
+                ),
+            )
+
+            for b in payload.boxes:
+                cur.execute(
+                    """
+                    INSERT INTO event_box (event_id, x1, y1, x2, y2, label, score)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        event_id,
+                        int(b.get("x1", 0)),
+                        int(b.get("y1", 0)),
+                        int(b.get("x2", 0)),
+                        int(b.get("y2", 0)),
+                        str(b.get("label", payload.event_type))[:20],
+                        float(b.get("score", 0.0)),
+                    ),
+                )
+
+            if payload.level == 2:
+                auto_send_sms_level2(cur, event_id, reason="CREATED_AS_LEVEL2")
+
+            conn.commit()
+            return {"ok": True, "data": {"event_id": event_id, "event_code": event_code, "action": "CREATED", "level": payload.level, "status": "NEW"}}
 
     except HTTPException:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         raise
     except Exception as e:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         if conn is not None:
@@ -588,6 +607,9 @@ def create_event(payload: EventCreateIn):
                 pass
 
 
+# =========================
+# Resolve
+# =========================
 @router.post("/active/resolve")
 def resolve_active_event(cctv_id: int):
     """
@@ -603,7 +625,6 @@ def resolve_active_event(cctv_id: int):
         conn = get_conn()
         try:
             with conn.cursor() as cur:
-                # ✅ 최신 기준 통일: ORDER BY id DESC LIMIT 1
                 cur.execute(
                     """
                     SELECT id
@@ -621,7 +642,6 @@ def resolve_active_event(cctv_id: int):
                 event_id = row["id"] if isinstance(row, dict) else row[0]
 
                 cur.execute("UPDATE event SET status='RESOLVED' WHERE id=%s", (event_id,))
-
                 cur.execute(
                     """
                     INSERT INTO event_action_log (event_id, action_type, action_by, detail)
@@ -631,15 +651,10 @@ def resolve_active_event(cctv_id: int):
                 )
 
                 conn.commit()
-                return {
-                    "ok": True,
-                    "data": {"cctv_id": cctv_id, "event_id": event_id, "status": "RESOLVED", "action": "RESOLVED"},
-                }
+                return {"ok": True, "data": {"cctv_id": cctv_id, "event_id": event_id, "status": "RESOLVED", "action": "RESOLVED"}}
         finally:
             conn.close()
 
-    except HTTPException:
-        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -650,10 +665,7 @@ def resolve_event(event_id: int):
     이벤트 종료(B단계-2, 최소)
     - status: NEW -> RESOLVED
     - 이미 RESOLVED면 멱등(그대로 반환)
-    - 쿨다운/로그/파일 확장 없음
-
-    [C-1]
-    - event_action_log 최소 기록: RESOLVE
+    - event_action_log: RESOLVE
     """
     if event_id < 1:
         raise HTTPException(status_code=400, detail="event_id must be >= 1")
@@ -662,32 +674,19 @@ def resolve_event(event_id: int):
         conn = get_conn()
         try:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT id, status
-                    FROM event
-                    WHERE id=%s
-                    """,
-                    (event_id,),
-                )
+                cur.execute("SELECT id, status FROM event WHERE id=%s", (event_id,))
                 row = cur.fetchone()
                 if not row:
                     raise HTTPException(
                         status_code=404,
-                        detail={
-                            "code": "EVENT_NOT_FOUND",
-                            "message": "event not found",
-                            "details": {"event_id": event_id},
-                        },
+                        detail={"ok": False, "error": {"code": "EVENT_NOT_FOUND", "message": "event not found", "details": {"event_id": event_id}}},
                     )
 
                 cur_status = row["status"] if isinstance(row, dict) else row[1]
-
                 if cur_status == "RESOLVED":
                     return {"ok": True, "data": {"event_id": event_id, "status": "RESOLVED", "action": "NOOP"}}
 
                 cur.execute("UPDATE event SET status='RESOLVED' WHERE id=%s", (event_id,))
-
                 cur.execute(
                     """
                     INSERT INTO event_action_log (event_id, action_type, action_by, detail)
@@ -695,11 +694,82 @@ def resolve_event(event_id: int):
                     """,
                     (event_id, "RESOLVE", None, '{"source":"POST /events/{event_id}/resolve"}'),
                 )
-
                 conn.commit()
                 return {"ok": True, "data": {"event_id": event_id, "status": "RESOLVED", "action": "RESOLVED"}}
         finally:
             conn.close()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================
+# Snapshot (GET/HEAD/POST)
+# =========================
+@router.get("/{event_id}/snapshot")
+def get_event_snapshot(event_id: int):
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    _ensure_event_exists(event_id)
+    p = _ensure_snapshot_exists(event_id)
+
+    return FileResponse(str(p), media_type="image/jpeg", filename="snapshot.jpg")
+
+
+@router.head("/{event_id}/snapshot", include_in_schema=False)
+def head_event_snapshot(event_id: int):
+    """
+    HEAD 허용(405 제거)
+    - 존재: 200
+    - 없음: 404
+    """
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    _ensure_event_exists(event_id)
+    _ensure_snapshot_exists(event_id)
+
+    # HEAD는 바디 없이 상태만
+    return Response(status_code=200, media_type="image/jpeg")
+
+
+@router.post("/{event_id}/snapshot")
+def upload_event_snapshot(event_id: int, file: UploadFile = File(...)):
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    _ensure_event_exists(event_id)
+
+    ct = (file.content_type or "").lower().strip()
+    if ct not in ("image/jpeg", "image/jpg"):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "ok": False,
+                "error": {
+                    "code": "UNSUPPORTED_MEDIA_TYPE",
+                    "message": "only image/jpeg is supported",
+                    "details": {"content_type": file.content_type},
+                },
+            },
+        )
+
+    # 저장: snapshot.jpg로 덮어쓰기 (tmp -> replace)
+    try:
+        p = get_snapshot_path(event_id)
+        tmp = str(p) + ".tmp"
+
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+
+        os.replace(tmp, str(p))
+        return {"ok": True, "data": {"event_id": event_id, "saved": True}}
 
     except HTTPException:
         raise

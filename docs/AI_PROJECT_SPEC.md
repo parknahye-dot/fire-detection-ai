@@ -736,3 +736,46 @@ fire-project/
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+## 46. Events 라우터 정리 및 라우트 등록 검증 (backend-dev)
+
+### 확정 내용
+- `events.py`에서 정의된 라우트들이 `backend-dev`의 OpenAPI에 등록되는 것을 확인했다.
+- `backend-dev`에서 events 라우트 목록을 확인했을 때 아래 경로들이 포함되어 있었다.
+  - `/events/active/list`
+  - `/events/active`
+  - `/events/{event_id}`
+  - `/events` (GET/POST)
+  - `/events/active/resolve`
+  - `/events/{event_id}/resolve`
+
+### 결과
+- `backend-dev(8001)` 기준으로 events 관련 라우트가 정상 로딩/노출됨이 확정되었다.
+
+---
+
+## 47. 이벤트 종료 동작 검증 – event_id 기준 멱등 + action log 적재 확인
+
+### 확정 내용
+- `POST /events/{event_id}/resolve` 호출 시,
+  - 대상 이벤트가 이미 `RESOLVED`이면 멱등(NOOP)으로 응답한다.
+- DB 조회에서 `event_action_log`에 `RESOLVE` 로그가 적재되어 있음을 확인했다.
+- 동일 이벤트의 기존 로그(`CREATE`, `SEND_SMS`)와 함께 조회되는 것을 확인했다.
+
+### 결과
+- `event_id` 기준 종료 API의 멱등 동작 및 action log 적재가 확정되었다.
+
+---
+
+## 48. active 이벤트 조회/종료 동작 검증 – null 응답 및 NOOP 확인
+
+### 확정 내용
+- `GET /events/active?cctv_id={id}` 호출 시 active가 없으면 `data.item=null`을 반환한다.
+- `POST /events/active/resolve?cctv_id={id}` 호출 시 active가 없으면 `action=NOOP`으로 응답한다.
+
+### 결과
+- active 조회/종료 API가 정상 동작하고, 멱등 처리가 확정되었다.
+
+---
+
+※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

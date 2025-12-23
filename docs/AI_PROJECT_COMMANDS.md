@@ -786,3 +786,47 @@ curl -s "http://localhost:8001/events?cctv_id=1&level=2&limit=5&offset=0"
 ```
 
 ---
+
+## 58. backend-dev 재빌드 및 events 라우터 등록 상태 확인
+### 목적
+- events.py 라우터 정리 후, backend-dev에 라우트가 정상 등록되는지 확인한다.
+### 결과
+- events 라우트 목록 및 OpenAPI 경로에 /events/active 계열이 포함됨을 확인.
+
+```bash
+docker compose up -d --build backend-dev
+docker compose exec backend-dev python -c "import app.routers.events as e; print([r.path for r in e.router.routes])"
+curl -s http://localhost:8001/openapi.json | grep -E "\"/events/active\"|\"/events/active/list\"|\"/events/active/resolve\""
+```
+
+---
+
+## 59. active 이벤트 조회 및 종료(NOOP) 동작 검증
+### 목적
+- active 조회/종료 API가 이벤트 없음 상태에서 멱등으로 동작하는지 확인한다.
+### 결과
+- active 조회 item:null 및 active/resolve NOOP 응답 확인.
+
+```bash
+curl -s "http://localhost:8001/events/active?cctv_id=1"
+curl -s -X POST "http://localhost:8001/events/active/resolve?cctv_id=1"
+curl -s "http://localhost:8001/events/active?cctv_id=1"
+```
+
+---
+
+## 60. 이벤트 종료 API 멱등 동작 검증 (/events/{event_id}/resolve)
+### 목적
+- 이벤트 종료 API가 RESOLVED 상태에서 멱등(NOOP)으로 동작하는지 확인한다.
+### 결과
+- RESOLVED 상태에서 NOOP 응답 및 RESOLVE 로그 조회 확인.
+
+```bash
+curl -s -X POST "http://localhost:8001/events/21/resolve"
+docker compose exec -T db mysql -uroot -proot fire_db -e "
+SELECT id,status FROM event WHERE id=21;
+SELECT action_type, detail FROM event_action_log WHERE event_id=21 ORDER BY id DESC LIMIT 5;
+"
+```
+
+---

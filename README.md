@@ -26,8 +26,18 @@ AI 추론 결과를 수신하여 이벤트를 **세션 단위로 관리·저장�
 fire-project/
 ├─ backend/
 │  ├─ app/
-│  │  ├─ main.py        # FastAPI entrypoint (API / Event Session / SMS Logic)
-│  │  └─ db.py          # DB connection / health check
+│  │  ├─ main.py        # FastAPI entrypoint (router mount + global error contract)
+│  │  ├─ db.py          # DB connection / health check
+│  │  ├─ routers/
+│  │  │  ├─ health.py
+│  │  │  ├─ cctv.py
+│  │  │  ├─ groups.py
+│  │  │  ├─ events.py
+│  │  │  ├─ employees.py
+│  │  │  ├─ sms_templates.py
+│  │  │  └─ sms_send.py
+│  │  └─ services/
+│  │     └─ sms.py      # SMS target selection + provider + action log helper
 │  ├─ Dockerfile
 │  ├─ requirements.txt
 │  └─ .dockerignore
@@ -63,6 +73,23 @@ docker compose ps
 
 ---
 
+## API Contract (Global)
+
+- Success
+```json
+{ "ok": true, "data": ... }
+```
+
+- Error
+```json
+{
+  "ok": false,
+  "error": { "code": "ERROR_CODE", "message": "message", "details": {} }
+}
+```
+
+---
+
 ## Backend Responsibilities (AS-IS)
 
 - AI 추론 결과 수신
@@ -82,32 +109,41 @@ docker compose ps
   - `sms_enabled = 0` 인 직원은 자동/수동 모두 발송 제외
   - 출근/근무 중인 직원만 발송 대상으로 관리 가능
 - 안전 장치:
-  - `DRY_RUN` 모드 지원
-  - `STUB` Provider 기반 실제 발송 시뮬레이션
+  - `dry_run` 모드 지원
+  - `STUB` Provider 기반 발송 시뮬레이션
 - 모든 발송 시도는 `event_action_log (SEND_SMS)` 로 기록됨
 
 ---
 
-## Event Processing Summary
+## Event Processing Summary (AS-IS)
 
-- **활성 이벤트 정의**
+- **활성 이벤트(active) 정의**
   - `status = 'NEW'` 인 이벤트는 활성(active) 이벤트
 
 - **중복 방지**
   - 동일 CCTV에 활성 이벤트가 존재하면 신규 INSERT 없음
+  - 활성 이벤트는 항상 `status='NEW'` + 최신 1건 기준
 
 - **Level 정책**
   - incoming level > 기존 level → 승격(PROMOTED)
   - level 하락은 허용하지 않음 (NOOP)
 
-- **데이터 갱신 규칙**
-  - PROMOTED: detected_at / confidence 갱신
-  - NOOP(level 동일): detected_at / confidence 갱신
-  - NOOP(level 하향): detected_at / confidence 유지
+- **필드 갱신 규칙 (D-2)**
+  - incoming level > active level:
+    - `level` 승격 + `detected_at` 갱신 + `confidence` 갱신 (PROMOTED)
+  - incoming level == active level:
+    - `detected_at` 갱신 + `confidence` 갱신 (NOOP)
+  - incoming level < active level:
+    - `level` 유지 + `detected_at/confidence` 유지 (NOOP)
 
 - **종료 처리**
-  - `POST /events/active/resolve`
-  - `NEW → RESOLVED`
+  - CCTV 기준 종료: `POST /events/active/resolve?cctv_id=...`
+  - event_id 기준 종료: `POST /events/{event_id}/resolve`
+  - `NEW → RESOLVED` (이미 RESOLVED면 NOOP)
+
+- **액션 로그 최소 기록**
+  - CREATE / PROMOTE / RESOLVE
+  - (SMS) SEND_SMS (AUTO/MANUAL, 성공/실패 모두 기록)
 
 ---
 
@@ -115,10 +151,11 @@ docker compose ps
 
 - CCTV는 **16개 슬롯 × 그룹(1~16)** 구조
 - `/groups/{group_no}/grid`
-  - 슬롯 상태(EMPTY / NO SIGNAL)
-  - CCTV 정보
-  - 활성 이벤트(active_event) 병합 반환
-- FE는 해당 API를 기준으로 4×4 화면 구성
+  - 항상 16칸 반환 (slot 1..16)
+  - CCTV 정보 + 최신 활성 이벤트(active_event, NEW 최신 1건) 병합 반환
+  - NO SIGNAL/EMPTY 표현을 위한 필드 포함
+- `/events/active/list?group_no=...`
+  - `{ cctv, active_event }` 항목 리스트 반환
 
 ---
 
@@ -127,27 +164,46 @@ docker compose ps
 - Health
   - `GET /health`
   - `GET /health/db`
+
+- CCTV
+  - `GET /cctv`
+  - `POST /cctv`
+  - `DELETE /cctv/{cctv_id}`
+
 - Events
   - `POST /events`
-  - `GET /events`
-  - `GET /events/{event_id}`
-  - `POST /events/active/resolve`
-- Grid
-  - `GET /groups/{group_no}/grid`
-- SMS
-  - `POST /api/sms/send`
+  - `GET /events` (filters: status / level / cctv_id)
+  - `GET /events/active?cctv_id=...`
+  - `GET /events/active/list?group_no=...`
+  - `GET /events/{event_id}` (detail + action_logs)
+  - `POST /events/active/resolve?cctv_id=...`
+  - `POST /events/{event_id}/resolve`
+
 - Employees
   - `GET /api/employees`
-  - `PATCH /api/employees/{id}/sms-enabled`
+  - `POST /api/employees`
+  - `GET /api/employees/{employee_id}`
+  - `PATCH /api/employees/{employee_id}`
+  - `DELETE /api/employees/{employee_id}`
+  - `PATCH /api/employees/{employee_id}/sms-enabled`
+
+- SMS Templates
+  - `GET /api/sms/templates` (optional: `?active=0|1`)
+  - `POST /api/sms/templates`
+  - `PATCH /api/sms/templates/{template_id}`
+  - `DELETE /api/sms/templates/{template_id}`
+
+- SMS
+  - `POST /api/sms/send` (manual send, supports `template_id`, supports `dry_run`)
 
 ---
 
 ## AI Integration Status
 
 - AI 추론 → `/events` 전송 파이프라인 검증 완료
-- GPU(CUDA) / CPU 환경 모두 동작 확인
 - backend-dev(8001) 기준으로 E2E 실증 완료
 - 이벤트 / 박스 / 액션 로그 DB 저장 정상
+- Level2 조건에서 AUTO SEND_SMS 로그 적재가 확인됨 (dry_run 포함)
 
 ---
 
@@ -161,13 +217,3 @@ docker compose ps
 
 - **AI_PROJECT_FUNCTIONAL_SPEC.md**  
   전체 시스템 기능 정의 문서 (개념 고정)
-
----
-
-## Notes
-
-- DB schema는 `init.sql` 단일 파일 기준
-- CCTV는 비활성화 없이 DELETE만 허용
-- 알림(SMS) 발송은 Backend에서 최종 제어
-- 본 README는 **현재 시점 기준 스냅샷 문서**이며,
-  상세 누적 기록은 SPEC/COMMANDS 문서를 기준으로 한다.

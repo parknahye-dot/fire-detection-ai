@@ -2,10 +2,10 @@
 from fastapi import APIRouter, HTTPException
 from app.db import get_conn
 
-router = APIRouter(tags=["groups"])
+router = APIRouter(prefix="/api/groups", tags=["groups"])
 
 
-@router.get("/groups/{group_no}/grid")
+@router.get("/{group_no}/grid")
 def get_group_grid(group_no: int):
     """
     그룹 4x4(16칸) 그리드 조회(E-8)

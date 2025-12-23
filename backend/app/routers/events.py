@@ -9,10 +9,10 @@ from pydantic import BaseModel, Field
 from app.db import get_conn
 from app.services.sms import auto_send_sms_level2, insert_sms_action_log
 
-router = APIRouter(tags=["events"])
+router = APIRouter(prefix="/api/events", tags=["events"])
 
 
-@router.get("/events/active/list")
+@router.get("/active/list")
 def list_active_events(group_no: int):
     """
     그룹 단위 active 이벤트 목록 조회(E-5)
@@ -94,7 +94,7 @@ def list_active_events(group_no: int):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/events/active")
+@router.get("/active")
 def get_active_event(cctv_id: int):
     """
     active event 조회(B단계-1)
@@ -172,7 +172,7 @@ def get_active_event(cctv_id: int):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/events/{event_id}")
+@router.get("/{event_id}")
 def get_event_detail(event_id: int, log_limit: int = 20):
     """
     이벤트 상세(E-7)
@@ -269,7 +269,7 @@ def get_event_detail(event_id: int, log_limit: int = 20):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/events")
+@router.get("")
 def list_events(
     limit: int = 50,
     offset: int = 0,
@@ -392,7 +392,7 @@ class EventCreateIn(BaseModel):
     boxes: list[dict] = Field(default_factory=list)
 
 
-@router.post("/events")
+@router.post("")
 def create_event(payload: EventCreateIn):
     """
     이벤트 생성(A단계: 세션 최소 로직)
@@ -590,7 +590,7 @@ def create_event(payload: EventCreateIn):
                 pass
 
 
-@router.post("/events/active/resolve")
+@router.post("/active/resolve")
 def resolve_active_event(cctv_id: int):
     """
     CCTV 기준 active 이벤트 종료
@@ -646,7 +646,7 @@ def resolve_active_event(cctv_id: int):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/events/{event_id}/resolve")
+@router.post("/{event_id}/resolve")
 def resolve_event(event_id: int):
     """
     이벤트 종료(B단계-2, 최소)

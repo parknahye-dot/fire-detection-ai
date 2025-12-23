@@ -4,10 +4,10 @@ from pydantic import BaseModel, Field
 
 from app.db import get_conn
 
-router = APIRouter(tags=["cctv"])
+router = APIRouter(prefix="/api/cctv", tags=["cctv"])
 
 
-@router.get("/cctv")
+@router.get("")
 def list_cctv(limit: int = 50, offset: int = 0):
     """
     CCTV 목록 조회 (DB 읽기 검증용 최소 API)
@@ -49,7 +49,7 @@ class CctvCreateIn(BaseModel):
     is_primary: int = Field(0, ge=0, le=1)
 
 
-@router.post("/cctv")
+@router.post("")
 def create_cctv(payload: CctvCreateIn):
     """
     CCTV 등록 (DB 쓰기 검증용 최소 API)
@@ -105,7 +105,7 @@ def create_cctv(payload: CctvCreateIn):
         raise HTTPException(status_code=500, detail=msg)
 
 
-@router.delete("/cctv/{cctv_id}")
+@router.delete("/{cctv_id}")
 def delete_cctv(cctv_id: int):
     """
     CCTV 삭제 (정책: 비활성화 없이 DELETE만)

@@ -1,13 +1,16 @@
+# backend/app/routers/health.py
 from fastapi import APIRouter, HTTPException
 from app.db import ping_db
 
-router = APIRouter(tags=["health"])
+router = APIRouter(prefix="/api/health", tags=["health"])
 
-@router.get("/health")
+
+@router.get("")
 def health():
     return {"ok": True, "data": None}
 
-@router.get("/health/db")
+
+@router.get("/db")
 def health_db():
     try:
         ping_db()

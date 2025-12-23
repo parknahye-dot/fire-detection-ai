@@ -1,10 +1,8 @@
-from fastapi import FastAPI, HTTPException
-from app.db import get_conn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import os
-import json
-
-from pydantic import BaseModel, Field
 from app.routers.health import router as health_router
 from app.routers.events import router as events_router
 from app.routers.groups import router as groups_router
@@ -13,7 +11,10 @@ from app.routers.employees import router as employees_router
 from app.routers.sms_templates import router as sms_templates_router
 from app.routers.sms_send import router as sms_send_router
 
+
 app = FastAPI()
+
+# Routers (prefix/tags should be defined inside each router via APIRouter(...))
 app.include_router(health_router)
 app.include_router(events_router)
 app.include_router(groups_router)
@@ -21,12 +22,6 @@ app.include_router(cctv_router)
 app.include_router(employees_router)
 app.include_router(sms_templates_router)
 app.include_router(sms_send_router)
-
-# --- API contract: standard error response ---
-from fastapi.responses import JSONResponse
-from fastapi import Request
-from fastapi.exceptions import RequestValidationError
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 def _code_from_status(status_code: int) -> str:
@@ -53,14 +48,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
     code = _code_from_status(exc.status_code)
     return JSONResponse(
         status_code=exc.status_code,
-        content={
-            "ok": False,
-            "error": {
-                "code": code,
-                "message": str(exc.detail),
-                "details": {},
-            },
-        },
+        content={"ok": False, "error": {"code": code, "message": str(exc.detail), "details": {}}},
     )
 
 
@@ -79,6 +67,22 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    # Avoid leaking internal details; keep a stable contract.
+    return JSONResponse(
+        status_code=500,
+        content={
+            "ok": False,
+            "error": {
+                "code": "INTERNAL_SERVER_ERROR",
+                "message": "Internal server error",
+                "details": {},
+            },
+        },
+    )
+
+
 @app.get("/")
 def root():
-    return {"service": "fire-project-backend", "ok": True}
+    return {"ok": True, "data": {"service": "fire-project-backend"}}

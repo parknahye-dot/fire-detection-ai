@@ -6,6 +6,11 @@ AI 추론 결과를 수신해 이벤트를 **세션 단위로 관리·저장**�
 
 ---
 
+> 상태(2025-12-24 기준): **Backend + DB는 기능/검증 완료** 상태이며, Frontend(FE)는 **아직 API 미연동(연동 직전)** 입니다.
+> - 시연(선택3) 준비: **MJPEG 스트림 API + WebSocket 이벤트 푸시**까지 Backend-dev(8001)에서 검증 완료
+> AI 추론(모델 `.pt` 로딩/추론)은 Backend가 아니라 **별도 AI 컴포넌트**가 담당하고, Backend는 **AI 결과(JSON) 수신 + DB 저장 + 파일 저장 + SMS 제어**만 수행합니다.
+
+
 ## Environment
 
 - Windows 11
@@ -84,6 +89,9 @@ EVENT_END_HOLD_SEC=10
 - `GET /api/health`
 - `GET /api/health/db`
 - `POST /api/ai/detections` (AI 연동 입력, 내부적으로 이벤트 세션 로직 처리)
+
+- `GET /api/streams/{group_no}/{slot_no}.mjpg` (MJPEG 스트림: FE <img src> 재생용)
+- `WS  /api/ws/events` (실시간 이벤트 push)
 
 이벤트 조회/관리
 
@@ -202,7 +210,8 @@ fire-project/
 │     ├─ services/
 │     │  ├─ event_session.py   # 세션/hold 종료(background monitor)
 │     │  ├─ storage.py         # data/events/* 저장/조회
-│     │  └─ sms.py             # Provider + send_sms + 멱등(AUTO/MANUAL) 핵심
+│     │  ├─ sms.py             # Provider + send_sms + 멱등(AUTO/MANUAL) 핵심
+│     │  └─ ws_events.py        # WS broadcast(서버 내부 이벤트 fan-out)
 │     └─ routers/
 │        ├─ health.py
 │        ├─ ai_detections.py   # /api/ai/detections
@@ -211,7 +220,9 @@ fire-project/
 │        ├─ cctv.py
 │        ├─ employees.py
 │        ├─ sms_send.py        # /api/sms/send (수동 발송)
-│        └─ sms_templates.py   # 템플릿 CRUD
+│        ├─ sms_templates.py   # 템플릿 CRUD
+│        ├─ ws_events.py       # WS /api/ws/events (실시간 이벤트 push)
+│        └─ streams.py         # /api/streams/* (MJPEG 스트림)
 └─ docs/
    ├─ AI_PROJECT_SPEC.md
    ├─ AI_PROJECT_COMMANDS.md
@@ -237,3 +248,23 @@ fire-project/
 
 - dev 작업은 원칙적으로 `backend-dev(8001)`에서 수행 후 검증 통과 시 `backend(8000)`로 반영합니다.
 - 컨테이너 환경변수 변경은 `docker compose up -d --no-deps --force-recreate backend backend-dev` 로 즉시 반영합니다.
+---
+
+## FE 연동 문서 분리 제안
+
+이번 README는 **Backend 완성본 + FE 연동 직전 기준**으로 유지하고,
+FE 연동을 시작하는 시점부터는 아래 문서를 별도로 만들어 변경 사항을 누적하는 방식을 권장합니다.
+
+- `docs/AI_PROJECT_FE_INTEGRATION.md`
+  - 역할: FE(예: Vue)에서 호출해야 하는 API 목록/요청·응답 예시, CORS/프록시, 에러 규약, 인증/세션(추가 시) 등을 **연동 관점**으로 누적 기록
+
+> 이렇게 분리하면 README는 공개용/온보딩용으로 안정적으로 유지되고,
+> FE 연동 과정에서 바뀌는 세부(라우팅, 프록시, 응답 스키마 조정 등)는 별도 문서에서 안전하게 관리할 수 있습니다.
+
+
+
+> 업데이트(2025-12-24): FE 연동 단계부터는 아래 문서 세트를 기준으로 관리한다.
+> - `docs/AI_PROJECT_FE_FUNCTIONAL_SPEC.md` (개념 고정)
+> - `docs/AI_PROJECT_FE_SPEC.md` (누적)
+> - `docs/AI_PROJECT_FE_COMMANDS.md` (검증 명령 누적)
+> - `frontend/README.md` (FE 요약)

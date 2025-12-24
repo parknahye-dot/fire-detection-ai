@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.db import get_conn
 from app.services.sms import auto_send_sms_level2
-from app.services.storage import get_snapshot_path
+from app.services.storage import get_snapshot_path, get_clip_path
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 
@@ -57,6 +57,23 @@ def _ensure_snapshot_exists(event_id: int):
                 "error": {
                     "code": "SNAPSHOT_NOT_FOUND",
                     "message": "snapshot not found",
+                    "details": {"event_id": event_id},
+                },
+            },
+        )
+    return p
+
+
+def _ensure_clip_exists(event_id: int):
+    p = get_clip_path(event_id)
+    if not p.exists():
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "ok": False,
+                "error": {
+                    "code": "CLIP_NOT_FOUND",
+                    "message": "clip not found",
                     "details": {"event_id": event_id},
                 },
             },
@@ -527,7 +544,10 @@ def create_event(payload: EventCreateIn):
                         auto_send_sms_level2(cur, active_event_id, reason="PROMOTED_TO_LEVEL2")
 
                     conn.commit()
-                    return {"ok": True, "data": {"event_id": active_event_id, "action": "PROMOTED", "level": payload.level, "status": "NEW"}}
+                    return {
+                        "ok": True,
+                        "data": {"event_id": active_event_id, "action": "PROMOTED", "level": payload.level, "status": "NEW"},
+                    }
 
                 conn.commit()
                 return {"ok": True, "data": {"event_id": active_event_id, "action": "NOOP", "level": active_level, "status": "NEW"}}
@@ -731,7 +751,6 @@ def head_event_snapshot(event_id: int):
     _ensure_event_exists(event_id)
     _ensure_snapshot_exists(event_id)
 
-    # HEAD는 바디 없이 상태만
     return Response(status_code=200, media_type="image/jpeg")
 
 
@@ -756,9 +775,79 @@ def upload_event_snapshot(event_id: int, file: UploadFile = File(...)):
             },
         )
 
-    # 저장: snapshot.jpg로 덮어쓰기 (tmp -> replace)
     try:
         p = get_snapshot_path(event_id)
+        tmp = str(p) + ".tmp"
+
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+
+        os.replace(tmp, str(p))
+        return {"ok": True, "data": {"event_id": event_id, "saved": True}}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================
+# Clip (GET/HEAD/POST)
+# =========================
+@router.get("/{event_id}/clip")
+def get_event_clip(event_id: int):
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    _ensure_event_exists(event_id)
+    p = _ensure_clip_exists(event_id)
+
+    return FileResponse(str(p), media_type="video/mp4", filename="clip.mp4")
+
+
+@router.head("/{event_id}/clip", include_in_schema=False)
+def head_event_clip(event_id: int):
+    """
+    HEAD 허용(405 제거)
+    - 존재: 200
+    - 없음: 404
+    """
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    _ensure_event_exists(event_id)
+    _ensure_clip_exists(event_id)
+
+    return Response(status_code=200, media_type="video/mp4")
+
+
+@router.post("/{event_id}/clip")
+def upload_event_clip(event_id: int, file: UploadFile = File(...)):
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    _ensure_event_exists(event_id)
+
+    ct = (file.content_type or "").lower().strip()
+    if ct not in ("video/mp4", "application/mp4"):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "ok": False,
+                "error": {
+                    "code": "UNSUPPORTED_MEDIA_TYPE",
+                    "message": "only video/mp4 is supported",
+                    "details": {"content_type": file.content_type},
+                },
+            },
+        )
+
+    try:
+        p = get_clip_path(event_id)
         tmp = str(p) + ".tmp"
 
         with open(tmp, "wb") as f:

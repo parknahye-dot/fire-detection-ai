@@ -30,3 +30,6 @@ weights/
 # OS
 .DS_Store
 Thumbs.db
+
+# runtime data (events, clips, images)
+data/

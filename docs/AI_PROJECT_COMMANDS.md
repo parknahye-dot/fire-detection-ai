@@ -79,11 +79,11 @@ pip freeze > requirements.txt
 ### 목적
 - 서버 기동 여부 확인.
 ### 결과
-- /health 정상 응답.
+- /api/health 정상 응답.
 
 ```bash
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-curl http://localhost:8000/health
+curl http://localhost:8000/api/health
 ```
 
 ---
@@ -109,7 +109,7 @@ docker run --rm -p 8000:8000 fire-backend:dev
 
 ```bash
 docker compose up --build
-curl http://localhost:8000/health
+curl http://localhost:8000/api/health
 docker compose down
 ```
 
@@ -148,7 +148,7 @@ docker compose exec -T db mysql -uroot -proot fire_db -e "SHOW TABLES;"
 - ping_db 정상.
 
 ```bash
-curl http://localhost:8000/health/db
+curl http://localhost:8000/api/health/db
 docker compose exec backend python -c "from app.db import ping_db; ping_db()"
 ```
 
@@ -251,8 +251,8 @@ docker compose exec backend python -c "from app.db import ping_db; print(ping_db
 - 정상 응답.
 
 ```bash
-curl http://localhost:8000/health
-curl http://localhost:8000/health/db
+curl http://localhost:8000/api/health
+curl http://localhost:8000/api/health/db
 ```
 
 ---
@@ -301,8 +301,8 @@ docker compose ps
 - 8001 포트 정상 응답.
 
 ```bash
-curl http://localhost:8001/health
-curl http://localhost:8001/health/db
+curl http://localhost:8001/api/health
+curl http://localhost:8001/api/health/db
 ```
 
 ---
@@ -314,8 +314,8 @@ curl http://localhost:8001/health/db
 - data=null 반환 확인.
 
 ```bash
-curl http://localhost:8001/health
-curl http://localhost:8001/health/db
+curl http://localhost:8001/api/health
+curl http://localhost:8001/api/health/db
 ```
 
 ---
@@ -486,12 +486,12 @@ curl http://localhost:8001/events?limit=5&offset=0
 ### 목적
 - backend-dev 재기동 후 정상 응답을 확인한다.
 ### 결과
-- 8001 포트 /health 정상 응답 확인.
+- 8001 포트 /api/health 정상 응답 확인.
 
 ```bash
 docker compose up -d
 docker compose restart backend-dev
-curl -s http://localhost:8001/health
+curl -s http://localhost:8001/api/health
 ```
 
 ---
@@ -532,7 +532,7 @@ curl -s "http://localhost:8001/events?limit=5&offset=0"
 
 ```bash
 docker compose restart backend-dev
-curl -s http://localhost:8001/health
+curl -s http://localhost:8001/api/health
 curl -s "http://localhost:8001/events?limit=1&offset=0"
 curl -s -X POST "http://localhost:8001/events" -H "Content-Type: application/json" -d '{"cctv_id":1,"level":2,"event_type":"FIRE","detected_at":"2025-12-21T02:00:01"}'
 curl -s "http://localhost:8001/events?limit=1&offset=0"
@@ -986,4 +986,152 @@ curl -I "http://localhost:8001/api/events/26/snapshot"
 curl -s "http://localhost:8001/api/events/26/snapshot" -o /tmp/out.jpg
 file /tmp/out.jpg
 ls -la /tmp/out.jpg
+```
+
+---
+
+## ⚠️ API 경로 정합성 보정 (중요)
+
+본 문서는 **실제 실행 기록 누적 로그**이므로, 과거 기록은 삭제하지 않는다.
+다만 현재 코드 기준의 **공식 API 경로는 아래와 같다.**
+
+### 공식 API Prefix (확정)
+- 모든 API는 `/api/*` prefix를 사용한다.
+
+### Health
+- GET `/api/health`
+- GET `/api/health/db`
+
+### Events
+- GET `/api/events`
+- GET `/api/events/{event_id}`
+- GET `/api/events/{event_id}/snapshot`
+- GET `/api/events/{event_id}/clip`
+- HEAD `/api/events/{event_id}/snapshot`
+- HEAD `/api/events/{event_id}/clip`
+
+> 문서 내에 등장하는 `/health`, `/events/...` 형식은 **과거 단계 기록**이며  
+> 현재 동작 기준에서는 `/api/health`, `/api/events/...` 로 해석한다.
+
+---
+
+## ⚠️ backend / backend-dev 사용 기준 (정합성 고정)
+
+- **backend-dev (port 8001)**  
+  개발·검증 전용 컨테이너 (`--reload` 활성화)
+
+- **backend (port 8000)**  
+  FE 연동 및 이관 대상 컨테이너 (운영 기준)
+
+> 두 컨테이너는 **동일한 FastAPI 코드와 API Contract**를 사용하며  
+> **포트만 다르고 기능 차이는 없다.**
+
+---
+
+## 69. WebSocket 이벤트 푸시 채널(WS) 연결 검증
+### 목적
+- 실시간 이벤트 push 채널이 정상 연결되는지 확인한다.
+### 결과
+- ws://localhost:8001/api/ws/events 연결 성공 확인.
+
+```bash
+pip show websockets | head
+python - <<'PY'
+import asyncio, websockets
+async def main():
+    uri="ws://localhost:8001/api/ws/events"
+    async with websockets.connect(uri) as ws:
+        print("connected")
+        await ws.send("ping")
+        await asyncio.sleep(1)
+        print("ok")
+asyncio.run(main())
+PY
+```
+
+---
+
+## 70. AI Detection → WS 이벤트 수신 검증
+### 목적
+- AI 인입(/api/ai/detections) 시 WS로 이벤트가 push되는지 확인한다.
+### 결과
+- EVENT_CREATED / EVENT_RESOLVED 메시지 수신 확인.
+
+```bash
+python - <<'PY'
+import asyncio, websockets, json
+async def main():
+    uri="ws://localhost:8001/api/ws/events"
+    async with websockets.connect(uri) as ws:
+        print("listening...")
+        while True:
+            msg = await ws.recv()
+            try:
+                obj = json.loads(msg)
+                print("recv json:", obj)
+            except Exception:
+                print("recv:", msg)
+asyncio.run(main())
+PY
+```
+
+```bash
+curl -s -X POST http://localhost:8001/api/ai/detections   -H "Content-Type: application/json"   -d '{
+    "cctv_id": 1,
+    "level": 1,
+    "event_type": "SMOKE",
+    "detected_at": "2025-12-24T12:00:00"
+  }'
+```
+
+---
+
+## 71. MJPEG 스트림 API 응답 검증
+### 목적
+- FE에서 <img src>로 재생 가능한 MJPEG 응답을 확인한다.
+### 결과
+- multipart/x-mixed-replace 응답 확인.
+
+```bash
+curl -I http://localhost:8001/api/streams/1/1.mjpg
+curl -v http://localhost:8001/api/streams/1/1.mjpg --max-time 3
+```
+
+---
+
+## 72. 영상 소스 경로(/app/videos) 확인
+### 목적
+- MJPEG 스트림이 참조하는 mp4 소스가 컨테이너 내부에서 접근 가능한지 확인한다.
+### 결과
+- /app/videos 내 test.mp4, test1.mp4 존재 확인.
+
+```bash
+docker exec -it fire-project-backend-dev-1 ls -la /app/videos
+```
+
+---
+
+## 73. MJPEG 스트림 재생 체감 확인(시연 기준)
+### 목적
+- 시연에서 “실시간처럼” 보이는지 체감 품질을 확인한다.
+### 결과
+- 영상 재생은 되며, MJPEG 특성상 프레임 드롭/툭툭 끊김 체감이 발생할 수 있음을 확인한다.
+
+```text
+- 테스트 영상: /app/videos/test.mp4 (장시간), /app/videos/test1.mp4 (짧은 영상)
+- MJPEG는 프레임을 JPEG로 전송하므로 네트워크/인코딩 부하에 따라 체감 끊김이 발생할 수 있음
+```
+
+---
+
+## 74. 시연(선택3) – Backend 단계 완료 상태 고정
+### 목적
+- Backend 시연 필수 요건 충족 여부를 고정 기록한다.
+### 결과
+- (1) MJPEG 스트림 제공, (2) WS 이벤트 push 제공이 모두 동작함을 확인했다.
+
+```text
+- WS: /api/ws/events (이벤트 생성/종료 push 확인)
+- MJPEG: /api/streams/{group_no}/{slot_no}.mjpg (브라우저/클라이언트 재생 확인)
+- 다음 단계: FE(CCTVView.vue)에서 WS 수신 → 해당 슬롯 모달 자동 오픈 + MJPEG 표시
 ```

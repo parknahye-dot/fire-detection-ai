@@ -50,8 +50,8 @@ fire-project/
 
 ### 제공 엔드포인트
 - `/`
-- `/health`
-- `/health/db`
+- `/api/health`
+- `/api/health/db`
 
 ---
 
@@ -130,8 +130,8 @@ fire-project/
 
 ### 확정 내용
 - Health 체크 구현
-  - `GET /health`
-  - `GET /health/db`
+  - `GET /api/health`
+  - `GET /api/health/db`
 - 컨테이너 네트워크 기준 DB 연결 검증 완료
 
 ### 결과
@@ -872,6 +872,185 @@ fire-project/
   - 파일: `~/Projects/fire-project/data/events/26/snapshot.jpg`
 - `GET /api/events/26/snapshot`으로 이미지 파일을 내려받을 수 있음을 확인했다.
   - `curl ... -o /tmp/out.jpg` 결과가 JPEG로 판별되었다.
+
+---
+
+---
+
+## 53. 컨테이너/호스트 시간대 확인 (UTC vs KST)
+
+### 확인
+- backend-dev 컨테이너 시간
+  - `docker compose exec backend-dev date`
+- 호스트(WSL) 시간
+  - `date`
+  - `cat /etc/timezone`
+
+### 결과
+- backend-dev 컨테이너 `date` 출력이 **UTC** 기준으로 출력됨을 확인했다.
+  - 예: `Tue Dec 23 12:31:50 UTC 2025`
+- 호스트(WSL) `date` 출력이 **KST(Asia/Seoul)** 기준으로 출력됨을 확인했다.
+  - 예: `Tue Dec 23 21:31:51 KST 2025`
+  - `/etc/timezone = Asia/Seoul`
+- 컨테이너 내부에는 `/etc/timezone` 파일이 없었으며, 기본 시간대가 UTC로 동작하는 상태를 확인했다.
+
+---
+
+## 54. 이벤트 파일 저장 경로 검증 – `/data` 마운트 및 실제 파일 존재 확인
+
+### 확인
+- 컨테이너 기준 저장 경로 확인
+  - `/app/data/...` vs `/data/...`
+- backend-dev 서비스의 볼륨 마운트 및 환경변수 확인
+  - `docker compose config`에서 `volumes:` 및 `DATA_ROOT` 확인
+- 실제 파일 존재 확인
+  - `docker compose exec backend-dev ls -la /data/events`
+  - `docker compose exec backend-dev ls -la /data/events/26`
+
+### 결과
+- `/app/data/events/26` 경로는 존재하지 않음을 확인했다.
+  - `ls: cannot access '/app/data/events/26': No such file or directory`
+- backend-dev는 `./data`가 컨테이너의 `/data`로 바인드 마운트되어 있고, `DATA_ROOT=/data` 환경변수를 사용하고 있음을 확인했다.
+- `/data/events/26` 경로에 아래 파일이 존재함을 확인했다.
+  - `snapshot.jpg`
+  - `snapshot.meta.json`
+  - `clip.mp4`
+  - `clip.meta.json`
+
+---
+
+## 55. Clip 다운로드 API 검증 – `GET /api/events/{event_id}/clip`
+
+### 확인
+- Clip 존재 이벤트(예: 26) 다운로드/해시 검증
+  - `curl -fsSI http://localhost:8001/api/events/26/clip`
+  - `curl -fsS -o /tmp/clip26.mp4 http://localhost:8001/api/events/26/clip`
+  - `sha256sum /tmp/clip26.mp4`
+  - `docker compose exec backend-dev sha256sum /data/events/26/clip.mp4`
+  - (호스트) `sha256sum ./data/events/26/clip.mp4`
+- Range 요청 동작 확인
+  - `curl -fsS --range 0-1023 http://localhost:8001/api/events/26/clip | strings | head`
+- Clip 미존재 이벤트(예: 123) 404 확인
+  - `curl -s -I http://localhost:8001/api/events/123/clip`
+
+### 결과
+- `HEAD /api/events/26/clip` 응답이 `200 OK`, `content-type: video/mp4`임을 확인했다.
+- Range 요청이 정상 동작함을 확인했다(바이너리 헤더/시그니처 출력으로 확인).
+- 다운로드한 `/tmp/clip26.mp4`의 sha256이 컨테이너의 `/data/events/26/clip.mp4` 및 호스트의 `./data/events/26/clip.mp4`와 동일함을 확인했다.
+- `HEAD /api/events/123/clip`은 `404 Not Found`를 반환함을 확인했다.
+- `GET /api/events/1/snapshot`은 `404 Not Found`였고, `GET /api/events/1/clip`은 `200 OK`를 반환했다(선택한 이벤트에 clip 파일이 존재하는 상태).
+
+---
+
+## 56. Health 경로 확정 및 backend-dev/backend 이관 검증
+
+### 확인
+- backend-dev (8001)
+  - `curl -s -i http://localhost:8001/api/health | head`
+  - `curl -s -i http://localhost:8001/health | head`
+- backend (8000)
+  - `docker compose up -d --build backend`
+  - `curl -s -i http://localhost:8000/api/health | head -n 15`
+  - `curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8000/api/events/26/clip`
+
+### 결과
+- 헬스 체크는 `/api/health`로 동작함을 확인했다.
+  - `/health`는 `404 Not Found`(루트 헬스 엔드포인트 미제공)
+- backend(8000) 기동 후 `GET /api/health`가 `200 OK`임을 확인했다.
+- backend(8000)에서 `GET /api/events/26/clip`가 `200`으로 내려받기 가능함을 확인했다.
+- 이로써 backend-dev에서 검증한 “파일 제공/다운로드 API”가 backend로 이관되어 동작함을 확인했다.
+
+---
+
+## 57. OpenAPI/Swagger 경로 확인 및 JSON 파싱 검증
+
+### 확인
+- Swagger UI
+  - `curl -s -o /dev/null -w "docs=%{http_code}\n" http://localhost:8001/docs`
+- OpenAPI JSON (기본 경로)
+  - `curl -i http://localhost:8001/openapi.json | head -n 20`
+- OpenAPI JSON (api prefix 경로 시도)
+  - `curl -i http://localhost:8001/api/openapi.json | head -n 20`
+- JSON 파싱 검증
+  - `curl -fsS --max-time 5 http://localhost:8001/openapi.json | python3 -m json.tool > /dev/null && echo OK`
+
+### 결과
+- `/docs`는 `200`으로 응답함을 확인했다.
+- OpenAPI JSON은 `/openapi.json` 경로에서 `application/json`으로 제공됨을 확인했다.
+- `/api/openapi.json`은 `404 Not Found`임을 확인했다.
+- `python3 -m json.tool` 파싱이 `OK`로 통과함을 확인했다.
+
+---
+
+※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+
+---
+
+## 58. 실시간 이벤트 푸시(WebSocket) 추가 및 검증
+
+### 확정 내용
+- 실시간 이벤트 푸시용 WebSocket 엔드포인트를 추가했다.
+  - `GET /api/ws/events`
+- 이벤트 발생 시 서버에서 클라이언트로 JSON 이벤트를 push 한다.
+  - `EVENT_CREATED`
+  - `EVENT_PROMOTED`
+  - `EVENT_RESOLVED`
+
+### 결과
+- `backend-dev(8001)` 기준으로 WebSocket 연결 후,
+  - AI 이벤트 생성 시 `EVENT_CREATED` 수신 확인
+  - hold 시간 만료 시 `EVENT_RESOLVED` 수신 확인
+- WebSocket 이벤트 payload에 다음 정보가 포함됨을 확인했다.
+  - `group_no`
+  - `slot_no`
+  - `cctv_id`
+  - `event_id`
+  - `event_code`
+  - `level`
+  - `event_type`
+  - `status`
+  - `hold_sec`(RESOLVED 시)
+
+---
+
+## 59. MJPEG 스트림 API 추가 및 영상 출력 검증
+
+### 확정 내용
+- CCTV 테스트용 MJPEG 스트림 API를 추가했다.
+  - `GET /api/streams/{group_no}/{slot_no}.mjpg`
+- OpenCV 기반으로 mp4 파일을 프레임 단위로 읽어 MJPEG으로 스트리밍한다.
+
+### 테스트 영상
+- 호스트 경로: `~/Projects/fire-project/videos`
+  - `test.mp4` : 장시간 테스트 영상
+  - `test1.mp4` : 짧은 테스트 영상
+- 컨테이너 내부 경로:
+  - `/app/videos/test.mp4`
+  - `/app/videos/test1.mp4`
+
+### 결과
+- 브라우저 및 curl을 통해 MJPEG 스트림 응답 확인
+  - `content-type: multipart/x-mixed-replace; boundary=frame`
+- 짧은 영상(`test1.mp4`)은 재생이 빠르게 종료됨을 확인했다.
+- 프레임 단위 전송 특성상 간헐적인 끊김/툭툭 멈춤이 발생할 수 있음을 확인했다.
+  - 이는 테스트 영상 및 MJPEG 방식 특성으로 판단한다.
+
+---
+
+## 60. Backend 구현 범위 종료 시점 확정
+
+### 확정 내용
+- Backend 구현 범위는 아래 기능까지 완료된 상태로 확정한다.
+  - REST API 전반 (CCTV / Events / Groups / Employees / SMS)
+  - 이벤트 세션 처리 및 자동 종료
+  - WebSocket 실시간 이벤트 push
+  - MJPEG 기반 테스트 영상 스트리밍
+  - 파일 저장/다운로드 (snapshot / clip)
+
+### 결과
+- Backend는 FE 연동 및 시연을 위한 기능 준비 상태에 도달했다.
+- 이후 작업은 FE 연동 및 시연 시나리오 구성 단계로 전환한다.
 
 ---
 

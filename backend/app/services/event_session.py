@@ -9,6 +9,8 @@ from typing import Dict, Optional, List
 
 from app.db import get_conn
 from app.services.sms import auto_send_sms_level2
+from app.services.ws_events import broadcast_event  # ✅ WS broadcast
+
 
 # =========================
 # Env helpers
@@ -30,6 +32,8 @@ def _utcnow() -> datetime:
 @dataclass
 class CctvSession:
     cctv_id: int
+    group_no: int
+    cctv_index: int
     last_seen_at: datetime
     active_event_id: int
     active_level: int
@@ -123,14 +127,21 @@ def upsert_detection(
         with conn.cursor() as cur:
             cur.execute("START TRANSACTION")
 
-            # CCTV 존재 확인 + 직렬화
-            cur.execute("SELECT id FROM cctv WHERE id=%s FOR UPDATE", (cctv_id,))
-            if not cur.fetchone():
+            # ✅ CCTV 존재 확인 + group_no/cctv_index 확보 (payload/세션용)
+            cur.execute(
+                "SELECT id, group_no, cctv_index FROM cctv WHERE id=%s FOR UPDATE",
+                (cctv_id,),
+            )
+            cctv_row = cur.fetchone()
+            if not cctv_row:
                 conn.rollback()
                 return {
                     "ok": False,
                     "error": {"code": "CCTV_NOT_FOUND", "message": "cctv not found", "details": {"cctv_id": cctv_id}},
                 }
+
+            group_no = int(cctv_row["group_no"] if isinstance(cctv_row, dict) else cctv_row[1])
+            cctv_index = int(cctv_row["cctv_index"] if isinstance(cctv_row, dict) else cctv_row[2])
 
             # 최신 active 1건 lock
             cur.execute(
@@ -168,10 +179,30 @@ def upsert_detection(
 
                     conn.commit()
 
+                    # 🔔 WS broadcast (PROMOTED)
+                    try:
+                        broadcast_event(
+                            {
+                                "type": "EVENT_PROMOTED",
+                                "group_no": group_no,
+                                "slot_no": cctv_index,  # FE 슬롯 번호
+                                "cctv_id": cctv_id,
+                                "event_id": active_event_id,
+                                "from_level": active_level,
+                                "to_level": level,
+                                "event_type": active_type,
+                                "status": "NEW",
+                            }
+                        )
+                    except Exception:
+                        pass
+
                     # 세션 갱신
                     with _lock:
                         _sessions[cctv_id] = CctvSession(
                             cctv_id=cctv_id,
+                            group_no=group_no,
+                            cctv_index=cctv_index,
                             last_seen_at=now,
                             active_event_id=active_event_id,
                             active_level=level,
@@ -188,12 +219,17 @@ def upsert_detection(
                 with _lock:
                     _sessions[cctv_id] = CctvSession(
                         cctv_id=cctv_id,
+                        group_no=group_no,
+                        cctv_index=cctv_index,
                         last_seen_at=now,
                         active_event_id=active_event_id,
                         active_level=active_level,
                         active_event_type=active_type,
                     )
-                return {"ok": True, "data": {"event_id": active_event_id, "action": "NOOP", "level": active_level, "status": "NEW"}}
+                return {
+                    "ok": True,
+                    "data": {"event_id": active_event_id, "action": "NOOP", "level": active_level, "status": "NEW"},
+                }
 
             # active 없음 -> CREATE
             import uuid as _uuid
@@ -250,9 +286,29 @@ def upsert_detection(
 
             conn.commit()
 
+            # 🔔 WS broadcast (CREATED)
+            try:
+                broadcast_event(
+                    {
+                        "type": "EVENT_CREATED",
+                        "group_no": group_no,
+                        "slot_no": cctv_index,  # FE 슬롯 번호
+                        "cctv_id": cctv_id,
+                        "event_id": event_id,
+                        "event_code": event_code,
+                        "level": level,
+                        "event_type": event_type,
+                        "status": "NEW",
+                    }
+                )
+            except Exception:
+                pass
+
             with _lock:
                 _sessions[cctv_id] = CctvSession(
                     cctv_id=cctv_id,
+                    group_no=group_no,
+                    cctv_index=cctv_index,
                     last_seen_at=now,
                     active_event_id=event_id,
                     active_level=level,
@@ -261,7 +317,13 @@ def upsert_detection(
 
             return {
                 "ok": True,
-                "data": {"event_id": event_id, "event_code": event_code, "action": "CREATED", "level": level, "status": "NEW"},
+                "data": {
+                    "event_id": event_id,
+                    "event_code": event_code,
+                    "action": "CREATED",
+                    "level": level,
+                    "status": "NEW",
+                },
             }
 
     except Exception as e:
@@ -316,7 +378,6 @@ def _monitor_loop() -> None:
                             "cctv_id": s.cctv_id,
                             "final_level": s.active_level,
                             "final_event_type": s.active_event_type,
-                            # 저장 정책은 다음 단계에서 파일/스토리지 구현로 확장
                             "storage_policy": {
                                 "representative_image": 1,
                                 "clip": "20s_before_after_extend",
@@ -324,6 +385,25 @@ def _monitor_loop() -> None:
                         },
                     )
                 conn.commit()
+
+                # 🔔 WS broadcast (RESOLVED)
+                for s in expired:
+                    try:
+                        broadcast_event(
+                            {
+                                "type": "EVENT_RESOLVED",
+                                "group_no": s.group_no,
+                                "slot_no": s.cctv_index,
+                                "cctv_id": s.cctv_id,
+                                "event_id": s.active_event_id,
+                                "final_level": s.active_level,
+                                "event_type": s.active_event_type,
+                                "status": "RESOLVED",
+                                "hold_sec": hold_sec,
+                            }
+                        )
+                    except Exception:
+                        pass
         except Exception:
             try:
                 conn.rollback()

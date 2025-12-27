@@ -73,3 +73,75 @@ tree docs
 ls -la docs/frontend
 ```
 - 역할: 문서 구조 분리(backend/frontend) 반영 확인
+
+---
+
+## 2025-12-28
+
+### DB FK 정책 변경(삭제 가능: ON DELETE SET NULL)
+```bash
+docker compose exec -T db bash -lc 'MYSQL_PWD=root mysql -uroot fire_db -e "
+SELECT
+  kcu.CONSTRAINT_NAME,
+  kcu.TABLE_NAME,
+  kcu.COLUMN_NAME,
+  kcu.REFERENCED_TABLE_NAME,
+  kcu.REFERENCED_COLUMN_NAME
+FROM information_schema.KEY_COLUMN_USAGE kcu
+WHERE kcu.TABLE_SCHEMA = DATABASE()
+  AND kcu.REFERENCED_TABLE_NAME = '\''cctv'\''
+  AND kcu.REFERENCED_COLUMN_NAME = '\''id'\'';
+"'
+```
+- 역할: event.cctv_id → cctv.id FK 존재 확인
+
+```bash
+docker compose exec -T db bash -lc 'MYSQL_PWD=root mysql -uroot fire_db -e "
+ALTER TABLE event
+  MODIFY COLUMN cctv_id BIGINT NULL;
+
+ALTER TABLE event
+  DROP FOREIGN KEY fk_event_cctv;
+
+ALTER TABLE event
+  ADD CONSTRAINT fk_event_cctv
+  FOREIGN KEY (cctv_id) REFERENCES cctv(id)
+  ON DELETE SET NULL
+  ON UPDATE RESTRICT;
+"'
+```
+- 역할: CCTV 삭제 시 event.cctv_id를 NULL로 만드는 정책 반영(삭제 기능 정상화)
+
+### CCTV 삭제 API 정상 동작 확인
+```bash
+curl -s -X DELETE "http://localhost:8000/api/cctv/1"
+```
+- 역할: CCTV 삭제 API 응답(ok) 확인
+
+### 이벤트 FK 반영 확인(삭제된 cctv_id → NULL)
+```bash
+docker compose exec -T db bash -lc 'MYSQL_PWD=root mysql -uroot fire_db -e "
+SELECT
+  SUM(cctv_id = 1) AS still_1,
+  SUM(cctv_id IS NULL) AS now_null
+FROM event;
+"'
+```
+- 역할: 삭제된 cctv_id가 남아있지 않고 NULL 처리되었는지 검증
+
+### CCTV 등록(시연용: device_id에 영상 파일명 사용) + 스트림 200 확인
+```bash
+curl -s -X POST "http://localhost:8000/api/cctv"   -H "Content-Type: application/json"   -d '{"group_no":2,"cctv_index":1,"device_id":"test2.mp4","location":"2번그룹-1","status":"ONLINE","is_primary":0}'
+```
+- 역할: group 2 slot 1 등록(시연용 영상 파일명 매핑)
+
+```bash
+curl -s -D- -o /dev/null "http://localhost:8000/api/streams/2/1.mjpg"
+```
+- 역할: 등록된 CCTV 스트림이 200 OK로 응답하는지 확인
+
+### backend 빌드+기동(변경 반영)
+```bash
+docker compose up -d --build backend
+```
+- 역할: backend 이미지 재빌드 및 컨테이너 재기동

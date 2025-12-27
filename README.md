@@ -31,9 +31,49 @@ docker compose ps
 - API base: `http://localhost:8000`
 - Backend 문서: `docs/backend/README.md`
 
+### 주요 기능(시연/검증 관점)
+- CCTV 관리 API
+  - 목록: `GET /api/cctv?group_no={1..16}&limit=200&offset=0`
+  - 등록: `POST /api/cctv`
+  - 수정: `PATCH /api/cctv/{id}`
+  - 삭제: `DELETE /api/cctv/{id}`
+- 스트림 API (MJPEG)
+  - 모자이크: `GET /api/streams/{group}/mosaic.mjpg`
+  - 개별: `GET /api/streams/{group}/{slot}.mjpg`
+
+### 삭제 정책(중요)
+- CCTV 삭제 시 event가 참조하는 FK 때문에 삭제가 막히는 케이스가 있어,
+  - DB FK를 `ON DELETE SET NULL`로 변경하여 삭제가 정상 동작하도록 구성했습니다.
+  - 삭제된 CCTV를 참조하던 event는 `cctv_id = NULL`로 유지됩니다.
+
 ---
 
 ## Frontend
 - Dev server: `http://localhost:5173`
 - Frontend 문서: `docs/frontend/AI_PROJECT_FE_FUNCTIONAL_SPEC.md`
 - Frontend README: `frontend/README.md`
+
+### 스트림 UI 정책(확정)
+- 그리드 화면: **모자이크 1연결**
+  - `/api/streams/{group}/mosaic.mjpg`
+- 상세 모달: **개별 스트림 1연결**
+  - `/api/streams/{group}/{slot}.mjpg`
+
+### ManageView 정책(확정)
+- 그룹(1~16) × 슬롯(1~12) 구조
+- CCTV 번호: `{group}-{slot}` 고정(표시 전용)
+- CCTV 위치(location): 수정 가능
+- CCTV 연동 코드(device_id): 등록 후 수정하지 않음(읽기 전용)
+  - 시연 환경에서는 `device_id`에 영상 파일명(`test.mp4`, `test1.mp4`, `test2.mp4` 등)을 넣어 스트림을 연결합니다.
+- 추가: 모달(추가/취소)로 등록
+- 삭제: 확인 모달(삭제/취소)로 재확인 후 삭제
+
+---
+
+## Docs
+- Frontend
+  - `docs/frontend/AI_PROJECT_FE_FUNCTIONAL_SPEC.md`
+  - `docs/frontend/AI_PROJECT_FE_SPEC.md`
+  - `docs/frontend/AI_PROJECT_FE_COMMANDS.md`
+- Backend
+  - `docs/backend/README.md` 및 backend 문서 세트

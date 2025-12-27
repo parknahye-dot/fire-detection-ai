@@ -741,13 +741,9 @@ SHOW TABLES LIKE '%sms%';
 
 ```bash
 curl -s "http://localhost:8001/api/sms/templates"
-curl -s -X POST "http://localhost:8001/api/sms/templates" \
-  -H "Content-Type: application/json" \
-  -d '{"template_no":9001,"title":"SMS 경고(테스트)","message_format":"[경고] {camera_name} 에서 연기 의심 감지","is_auto_send":false,"active":true}'
+curl -s -X POST "http://localhost:8001/api/sms/templates"   -H "Content-Type: application/json"   -d '{"template_no":9001,"title":"SMS 경고(테스트)","message_format":"[경고] {camera_name} 에서 연기 의심 감지","is_auto_send":false,"active":true}'
 curl -s "http://localhost:8001/api/sms/templates?active=1"
-curl -s -X PATCH "http://localhost:8001/api/sms/templates/1" \
-  -H "Content-Type: application/json" \
-  -d '{"title":"SMS 경고(테스트-수정)","active":false}'
+curl -s -X PATCH "http://localhost:8001/api/sms/templates/1"   -H "Content-Type: application/json"   -d '{"title":"SMS 경고(테스트-수정)","active":false}'
 curl -s -X DELETE "http://localhost:8001/api/sms/templates/1"
 curl -s "http://localhost:8001/api/sms/templates"
 ```
@@ -762,12 +758,8 @@ curl -s "http://localhost:8001/api/sms/templates"
 
 ```bash
 docker compose restart backend-dev
-curl -s -X POST "http://localhost:8001/api/sms/templates" \
-  -H "Content-Type: application/json" \
-  -d '{"template_no":9002,"title":"SMS 템플릿(발송테스트)","message_format":"[테스트발송] camera={camera_name}","is_auto_send":false,"active":true}'
-curl -s -X POST "http://localhost:8001/api/sms/send" \
-  -H "Content-Type: application/json" \
-  -d '{"event_id":1,"template_id":2,"message":"무시될값","dry_run":true}'
+curl -s -X POST "http://localhost:8001/api/sms/templates"   -H "Content-Type: application/json"   -d '{"template_no":9002,"title":"SMS 템플릿(발송테스트)","message_format":"[테스트발송] camera={camera_name}","is_auto_send":false,"active":true}'
+curl -s -X POST "http://localhost:8001/api/sms/send"   -H "Content-Type: application/json"   -d '{"event_id":1,"template_id":2,"message":"무시될값","dry_run":true}'
 ```
 
 ---
@@ -849,7 +841,7 @@ SELECT COUNT(*) AS auto_cnt
 FROM event_action_log
 WHERE event_id=23
   AND action_type='SEND_SMS'
-  AND detail LIKE '%"mode":"AUTO"%';
+  AND detail LIKE '%\"mode\":\"AUTO\"%';
 "
 ```
 
@@ -871,7 +863,7 @@ SELECT COUNT(*) AS cnt
 FROM event_action_log
 WHERE event_id=18
   AND action_type='SEND_SMS'
-  AND detail LIKE '%"mode":"MANUAL"%';
+  AND detail LIKE '%\"mode\":\"MANUAL\"%';
 "
 ```
 
@@ -968,8 +960,7 @@ p.write_bytes(base64.b64decode(b64))
 print(p, p.stat().st_size)
 PY
 
-curl -s -X POST "http://localhost:8001/api/events/26/snapshot" \
-  -F "file=@/tmp/tiny.jpg;type=image/jpeg"
+curl -s -X POST "http://localhost:8001/api/events/26/snapshot"   -F "file=@/tmp/tiny.jpg;type=image/jpeg"
 ls -la ~/Projects/fire-project/data/events/26/snapshot.jpg
 ```
 
@@ -1135,3 +1126,47 @@ docker exec -it fire-project-backend-dev-1 ls -la /app/videos
 - MJPEG: /api/streams/{group_no}/{slot_no}.mjpg (브라우저/클라이언트 재생 확인)
 - 다음 단계: FE(CCTVView.vue)에서 WS 수신 → 해당 슬롯 모달 자동 오픈 + MJPEG 표시
 ```
+
+
+---
+
+## 75. MJPEG 스트림 응답(backend=8000) 검증
+### 목적
+- backend(8000) 기준 group_no/slot_no 및 mosaic 스트림이 정상 응답하는지 확인한다.
+### 결과
+- multipart/x-mixed-replace 응답(200 OK) 확인.
+
+```bash
+curl -s -D- -o /dev/null "http://localhost:8000/api/streams/2/mosaic.mjpg"
+curl -s -D- -o /dev/null "http://localhost:8000/api/streams/2/2.mjpg"
+```
+
+---
+
+## 76. 컨테이너 내 시연용 영상 파일 존재 확인(backend)
+### 목적
+- backend 컨테이너 내부에서 /app/videos 경로에 시연용 mp4가 존재하는지 확인한다.
+### 결과
+- test.mp4/test1.mp4/test2.mp4 파일 존재 확인.
+
+```bash
+docker compose exec backend ls -la /app/videos
+```
+
+---
+
+## 77. DB CCTV 단건 조회(group_no, cctv_index) 검증
+### 목적
+- group_no/cctv_index 기준 DB에 등록된 CCTV가 정상 조회되는지 확인한다.
+### 결과
+- cctv 단건 조회 결과 출력 확인.
+
+```bash
+docker compose exec -T db bash -lc 'MYSQL_PWD=root mysql -uroot fire_db -e "
+SELECT id, group_no, cctv_index, device_id, location
+FROM cctv
+WHERE group_no=2 AND cctv_index=1;
+"'
+```
+
+---

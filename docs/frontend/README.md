@@ -38,6 +38,25 @@ npm run dev
 
 ---
 
+## ManageView (CCTV 관리)
+- 그룹(1~16) × 슬롯(1~12) 구조로 CCTV를 관리합니다.
+- CCTV 번호는 `{group}-{slot}`로 고정(표시 전용)입니다.
+
+### 저장(수정)
+- 기존 등록된 CCTV에 대해 **CCTV 위치(location)** 만 수정합니다.
+- **CCTV 연동 코드(device_id)** 는 등록 후 수정하지 않습니다(읽기 전용).
+
+### 추가
+- 상단 [추가] 버튼 → “CCTV 추가” 모달로 입력 후 등록합니다.
+- 시연 환경에서는 **연동 코드(device_id)** 에 영상 파일명(`test.mp4`, `test1.mp4`, `test2.mp4` 등)을 입력하면 해당 영상으로 스트림이 연결됩니다.
+- 이미 등록된 슬롯에는 추가할 수 없습니다(삭제 후 추가).
+
+### 삭제
+- [삭제] 버튼 클릭 시 “정말로 삭제하시겠습니까?” 확인 모달을 거칩니다.
+- 삭제는 DB에서 해당 CCTV를 DELETE하여 슬롯을 빈 상태로 만듭니다.
+
+---
+
 ## Docs
 - `docs/frontend/AI_PROJECT_FE_FUNCTIONAL_SPEC.md` : FE 기능 명세(개념 고정)
 - `docs/frontend/AI_PROJECT_FE_SPEC.md` : FE 진행 기록(누적)

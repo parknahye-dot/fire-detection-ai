@@ -41,6 +41,39 @@
 
 ---
 
+## 2025-12-28 (ManageView: CCTV 추가/삭제/저장 연동 및 UX 정리)
+
+### 1) 라벨/입력 정책 정리
+- ManageView에서 입력 항목의 의미를 확정했습니다.
+  - CCTV 번호: `{group}-{slot}` 고정(읽기 전용)
+  - CCTV 위치: DB `cctv.location` 저장(수정 가능)
+  - CCTV 연동 코드: DB `cctv.device_id` 저장
+    - 등록 후 수정 불가(읽기 전용)
+    - 시연에서는 영상 파일명(`test.mp4`, `test1.mp4`, `test2.mp4` 등)을 넣어 스트림을 연결
+
+### 2) “추가”는 모달 기반으로 동작
+- 상단 [추가] 버튼 클릭 시 “CCTV 추가” 모달을 띄웁니다.
+- 입력값: CCTV 위치, CCTV 연동 코드
+- 버튼: 추가 / 취소
+- 빈 슬롯에서만 추가 가능(이미 등록된 슬롯이면 모달에서 추가 불가 안내)
+
+### 3) “삭제”는 재확인(Confirm) 모달을 거친다
+- [삭제] 클릭 시 “정말로 삭제하시겠습니까?” 확인 모달을 띄웁니다.
+- 삭제는 DB DELETE로 슬롯 자체를 비워야 합니다.
+- 삭제 대상이 DB에 없으면(빈 슬롯) 삭제 불가 안내를 표시합니다.
+
+### 4) 삭제 실패 원인(AS-IS) 및 정상화
+- (AS-IS) `event.cctv_id`가 `cctv.id`를 참조하는 FK 때문에 CCTV 삭제가 실패하는 케이스가 있었습니다.
+- DB FK 정책을 `ON DELETE SET NULL`로 변경하여 삭제가 정상 동작하도록 정리했습니다.
+  - 삭제 시 기존 event 행의 `cctv_id`는 NULL로 유지됩니다.
+
+### 5) 추가/삭제 후 화면 반영(새로고침 없이)
+- 추가/삭제 직후 화면 반영이 새로고침에 의존하는 현상이 있어,
+  - FE에서 요청 성공 후 `slotMap` 갱신 및 해당 그룹 목록 재조회(loadGroup)를 수행하는 방식으로 화면 동기화를 강화했습니다.
+- 목록 조회는 캐시 영향을 줄이기 위해 `cache: 'no-store'` 및 `_ts` 쿼리를 사용합니다.
+
+---
+
 ## 현재 파일/경로 (FE)
 - FE 문서 디렉토리: `docs/frontend/`
   - `AI_PROJECT_FE_FUNCTIONAL_SPEC.md` (개념 고정)
@@ -48,4 +81,5 @@
   - `AI_PROJECT_FE_COMMANDS.md` (검증 명령 누적)
 - FE 코드 주요 파일
   - `frontend/src/view/CCTVView.vue`
+  - `frontend/src/view/ManageView.vue`
   - `frontend/src/router/index.js`

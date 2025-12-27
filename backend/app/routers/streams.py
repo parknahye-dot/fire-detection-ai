@@ -9,9 +9,13 @@ import cv2
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
+from app.db import get_conn  # ✅ DB 조회용
+
 os.environ["OPENCV_FFMPEG_LOGLEVEL"] = "quiet"
 
 router = APIRouter(prefix="/api/streams", tags=["streams"])
+
+SLOTS_PER_GROUP = 12  # ✅ FE 정책(12칸)과 동일
 
 
 def _project_root() -> str:
@@ -25,29 +29,58 @@ def _videos_dir() -> str:
     return os.path.join(_project_root(), "videos")
 
 
-# ✅ 시연용: mp4 3개를 "안정적으로" 12칸에 매핑 (파일당 캡처 1개만)
-# test.mp4  -> 1,4,7,10
-# test1.mp4 -> 2,5,8,11
-# test2.mp4 -> 3,6,9,12
-def _video_for_slot(group_no: int, slot_no: int) -> Optional[str]:
-    if group_no != 1:
+def _video_path_from_db(group_no: int, slot_no: int) -> Optional[str]:
+    """
+    ✅ DB 기반 매핑
+    - cctv(group_no, cctv_index) 조회
+    - device_id를 '영상 파일명'으로 간주하여 videos/에서 찾는다.
+    - 파일 없으면 None
+    """
+    if group_no < 1 or group_no > 16:
         return None
-    if slot_no < 1 or slot_no > 12:
+    if slot_no < 1 or slot_no > SLOTS_PER_GROUP:
         return None
 
-    idx = (slot_no - 1) % 3
-    names = ["test.mp4", "test1.mp4", "test2.mp4"]
-    name = names[idx]
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT device_id
+                    FROM cctv
+                    WHERE group_no=%s AND cctv_index=%s
+                    LIMIT 1
+                    """,
+                    (group_no, slot_no),
+                )
+                row = cur.fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+    device_id = None
+    if isinstance(row, dict):
+        device_id = row.get("device_id")
+    elif row:
+        # dict cursor가 아니면 tuple일 수 있음
+        device_id = row[0]
+
+    if not device_id:
+        return None
+
+    name = str(device_id).strip()
+    if not name:
+        return None
+
+    # ✅ 파일명만 허용(경로 주입 방지)
+    name = os.path.basename(name)
 
     p = os.path.join(_videos_dir(), name)
     if os.path.exists(p):
         return p
 
-    # 폴백
-    for n in names:
-        p2 = os.path.join(_videos_dir(), n)
-        if os.path.exists(p2):
-            return p2
     return None
 
 
@@ -61,7 +94,6 @@ def _mjpeg_from_frames(
 ) -> Generator[bytes, None, None]:
     """
     multipart/x-mixed-replace; boundary=frame
-    - frame_supplier에서 최신 프레임을 가져와 MJPEG로 인코딩
     """
     delay = 1.0 / fps if fps and fps > 0 else 0.1
     encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)]
@@ -72,7 +104,6 @@ def _mjpeg_from_frames(
             time.sleep(0.05)
             continue
 
-        # 리사이즈
         try:
             frame = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
         except Exception:
@@ -119,8 +150,7 @@ class BaseSupplier:
 @dataclass
 class FrameSupplier(BaseSupplier):
     """
-    ✅ mp4 파일당 VideoCapture를 1개만 열어서 백그라운드 스레드에서 프레임을 계속 갱신.
-    각 요청은 최신 프레임을 get_frame()으로 가져가서 MJPEG로 인코딩만 함.
+    ✅ mp4 파일당 VideoCapture 1개만 열어서 프레임 갱신(요청마다 재오픈 방지)
     """
     path: str
     fps: float = 10.0
@@ -146,7 +176,6 @@ class FrameSupplier(BaseSupplier):
         if fps and fps > 0:
             self.fps = float(fps)
 
-        # ✅ 과부하 방지 상한
         self.fps = min(max(self.fps, 3.0), 10.0)
 
         def run():
@@ -202,7 +231,7 @@ class MosaicSupplier(BaseSupplier):
     group_no: int
     out_w: int = 1280       # 4x3 모자이크 전체 크기
     out_h: int = 720
-    fps: float = 5.0        # 모자이크는 5fps 권장(부하↓)
+    fps: float = 5.0        # 모자이크는 5fps 권장
     _lock: threading.Lock = threading.Lock()
     _frame = None
     _stop: bool = False
@@ -225,13 +254,13 @@ class MosaicSupplier(BaseSupplier):
             while not self._stop:
                 canvas = np.zeros((self.out_h, self.out_w, 3), dtype=np.uint8)
 
-                for slot in range(1, 13):
+                for slot in range(1, SLOTS_PER_GROUP + 1):
                     r = (slot - 1) // tile_cols
                     c = (slot - 1) % tile_cols
                     x0 = c * tile_w
                     y0 = r * tile_h
 
-                    path = _video_for_slot(self.group_no, slot)
+                    path = _video_path_from_db(self.group_no, slot)
                     frm = None
                     if path:
                         sup = _get_supplier(path)
@@ -246,20 +275,6 @@ class MosaicSupplier(BaseSupplier):
                             tile = next(no_sig_gen)
 
                     canvas[y0:y0 + tile_h, x0:x0 + tile_w] = tile
-
-                    # 슬롯 라벨(디버그)
-                    try:
-                        cv2.putText(
-                            canvas,
-                            f"CCTV {slot}",
-                            (x0 + 10, y0 + tile_h - 12),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.6,
-                            (255, 255, 255),
-                            2,
-                        )
-                    except Exception:
-                        pass
 
                 with self._lock:
                     self._frame = canvas
@@ -299,8 +314,8 @@ def _get_mosaic(group_no: int) -> MosaicSupplier:
 @router.get("/{group_no}/mosaic.mjpg")
 def stream_mosaic(group_no: int):
     """
-    ✅ 그리드용(권장)
-    - 브라우저 동시 연결 제한(대략 6개)을 피하기 위해, 그리드 12칸을 1개의 MJPEG로 제공
+    ✅ 그리드용(권장): 12칸을 1개의 MJPEG로 제공
+    - DB 기반으로 slot별 device_id(파일명) 조회
     """
     if group_no < 1 or group_no > 16:
         ms = MosaicSupplier(group_no=0, fps=5.0, out_w=1280, out_h=720)
@@ -320,9 +335,9 @@ def stream_mosaic(group_no: int):
 @router.get("/{group_no}/{slot_no}.mjpg")
 def stream_mjpg(group_no: int, slot_no: int):
     """
-    ✅ 개별 스트림 (모달/확대용)
-    - group 1: slot 1~12를 3개 mp4로 분산 (mp4당 캡처 1개 공유)
-    - source 없음: NO SIGNAL 반복
+    ✅ 개별 스트림 (상세/확대용)
+    - DB 기반으로 해당 슬롯의 device_id(파일명) 조회
+    - 없으면 NO SIGNAL
     """
     if group_no < 1 or group_no > 16 or slot_no < 1 or slot_no > 16:
         sup = FrameSupplier(path="__nosignal__")
@@ -332,7 +347,7 @@ def stream_mjpg(group_no: int, slot_no: int):
             media_type="multipart/x-mixed-replace; boundary=frame",
         )
 
-    path = _video_for_slot(group_no, slot_no)
+    path = _video_path_from_db(group_no, slot_no)
     if not path:
         sup = FrameSupplier(path="__nosignal__")
         sup._opened_ok = False
@@ -343,12 +358,6 @@ def stream_mjpg(group_no: int, slot_no: int):
 
     supplier = _get_supplier(path)
     return StreamingResponse(
-        _mjpeg_from_frames(
-            supplier,
-            fps=supplier.fps,
-            out_w=640,
-            out_h=360,
-            jpeg_quality=70,
-        ),
+        _mjpeg_from_frames(supplier, fps=supplier.fps, out_w=640, out_h=360, jpeg_quality=70),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )

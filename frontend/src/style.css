@@ -1,0 +1,33 @@
+/* Pretendard 불러오기 */
+@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css");
+
+/* 앱 전체를 프로그램처럼 */
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+/* 전역 기본 설정 */
+body {
+  overflow: hidden; /* 프로그램 느낌 */
+  font-family: 'Pretendard',
+               system-ui,
+               -apple-system,
+               BlinkMacSystemFont,
+               "Segoe UI",
+               sans-serif;
+  font-weight: 400; /* ✅ Pretendard Regular */
+  background: #f0f0f0;
+  color: #000;
+}
+
+/* 전역 box-sizing 통일 (중요) */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}

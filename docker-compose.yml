@@ -43,6 +43,7 @@ services:
       DATA_ROOT: "/data"
     volumes:
       - ./data:/data
+      - ./videos:/app/videos:ro   # ✅ 추가: WSL videos를 컨테이너 /app/videos로 고정 마운트
     depends_on:
       db:
         condition: service_healthy

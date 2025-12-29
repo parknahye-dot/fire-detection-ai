@@ -3,13 +3,17 @@
 > 이 문서는 **실제로 정상 동작이 확인된 명령어만** 누적 기록합니다.  
 > (실패/시도/추측 명령은 제외)
 
+> 참고: FE 연동 검증 과정에서 **Backend/DB 컨테이너 조작이 함께 필요한 경우**가 있어,  
+> FE 관점의 “검증 절차”에 포함되는 명령도 같이 기록합니다.
+
 ---
 
 ## 2025-12-27
 
 ### FE Dev Server 동작 확인
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/
+curl -s -o /dev/null -w "%{http_code}
+" http://localhost:5173/
 ```
 - 역할: FE dev server(5173) 응답(200) 확인
 
@@ -17,20 +21,23 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/
 ```bash
 for i in $(seq 1 12); do
   echo -n "slot $i: "
-  curl -m 1 -s -o /dev/null -w "%{http_code}\n" "http://localhost:5173/api/streams/1/$i.mjpg"
+  curl -m 1 -s -o /dev/null -w "%{http_code}
+" "http://localhost:5173/api/streams/1/$i.mjpg"
 done
 ```
 - 역할: Vite proxy(`/api` → backend) 경유 개별 스트림 12개 200 확인
 
 ### BE 직접 모자이크 엔드포인트 상태 확인
 ```bash
-curl -m 2 -s -o /dev/null -w "%{http_code}\n" "http://localhost:8000/api/streams/1/mosaic.mjpg"
+curl -m 2 -s -o /dev/null -w "%{http_code}
+" "http://localhost:8000/api/streams/1/mosaic.mjpg"
 ```
 - 역할: backend(8000)에서 모자이크 스트림 응답 코드 확인
 
 ### FE Proxy 경유 모자이크 엔드포인트 상태 확인
 ```bash
-curl -m 2 -s -o /dev/null -w "%{http_code}\n" "http://localhost:5173/api/streams/1/mosaic.mjpg"
+curl -m 2 -s -o /dev/null -w "%{http_code}
+" "http://localhost:5173/api/streams/1/mosaic.mjpg"
 ```
 - 역할: FE proxy 경유 모자이크 스트림 응답 코드 확인
 

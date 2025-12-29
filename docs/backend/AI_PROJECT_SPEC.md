@@ -953,8 +953,7 @@ fire-project/
 - backend (8000)
   - `docker compose up -d --build backend`
   - `curl -s -i http://localhost:8000/api/health | head -n 15`
-  - `curl -s -o /dev/null -w "%{http_code}
-" http://localhost:8000/api/events/26/clip`
+  - `curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8000/api/events/26/clip`
 
 ### 결과
 - 헬스 체크는 `/api/health`로 동작함을 확인했다.
@@ -969,8 +968,7 @@ fire-project/
 
 ### 확인
 - Swagger UI
-  - `curl -s -o /dev/null -w "docs=%{http_code}
-" http://localhost:8001/docs`
+  - `curl -s -o /dev/null -w "docs=%{http_code}\n" http://localhost:8001/docs`
 - OpenAPI JSON (기본 경로)
   - `curl -i http://localhost:8001/openapi.json | head -n 20`
 - OpenAPI JSON (api prefix 경로 시도)
@@ -1083,6 +1081,108 @@ fire-project/
 ### 결과
 - 동일 row의 `location`이 일반 조회에서는 `???`로 보였으나,
   - `--default-character-set=utf8mb4` 또는 `SET NAMES utf8mb4` 적용 후 `테스트`로 정상 출력됨을 확인했다.
+
+---
+
+## 64. Frontend(FE) 작업 범위 공식 포함 확정
+
+### 확정 내용
+- 프로젝트 범위에 Frontend(Vue) 작업이 포함되었다.
+- FE는 Vue 3 + Vite 기반 UI로 구성되어 있으며, 초기에는 Backend API와 의도적으로 미연결 상태로 개발되었다.
+- 이후 FE ↔ BE 연동 및 시연 통합 작업이 프로젝트 범위에 포함되었다.
+
+### 결과
+- Backend 단독 검증 단계 이후, FE 연동 단계로 전환 가능한 상태가 확정되었다.
+
+---
+
+## 65. FE ↔ BE 연동 기준 확정 (Vite proxy + 상대경로)
+
+### 확정 내용
+- FE는 Backend에 직접 절대 URL을 하드코딩하지 않고, 항상 상대경로로 API를 호출한다.
+- Vite proxy를 사용하여 아래처럼 연결한다.
+  - FE `/api/*` → Backend `backend:8000` (docker compose 네트워크 기준)
+
+### 결과
+- FE 코드에서 API base URL 변경 없이, 프록시 설정만으로 로컬/컨테이너 환경을 일관되게 유지할 수 있게 되었다.
+
+---
+
+## 66. FE 스트림 표시 정책 확정 – FE는 “요청해서 보여주기” 역할로 제한
+
+### 확정 내용
+- group/slot → 소스(mp4/RTSP 등) 매핑 규칙은 Backend에서 관리한다.
+- FE는 “스트림 URL을 요청해서 보여주기” 역할만 수행한다.
+- FE 임시 저장(localStorage 등) 기반으로 CCTV 관리 데이터를 저장하지 않고,
+  - 최종 구조는 Backend API를 통해 DB에 저장/조회하는 방식이다.
+
+### 결과
+- CCTV 관리/표시/스트림 매핑의 단일 허브가 Backend임이 확정되었다.
+
+---
+
+## 67. MJPEG Mosaic 스트림 제공 확정
+
+### 확정 내용
+- 그룹 단위 모자이크 MJPEG 스트림 엔드포인트가 제공된다.
+  - `GET /api/streams/{group_no}/mosaic.mjpg`
+- FE에서 그리드 다중 연결 부담을 줄이기 위해, 그리드는 mosaic 1연결로 표시하고,
+  - 상세 모달에서만 개별 슬롯 스트림(`/api/streams/{group_no}/{slot_no}.mjpg`)을 사용한다.
+
+### 결과
+- `backend(8000)` 기준으로 mosaic 및 개별 슬롯 MJPEG가 `200 OK`로 응답함을 확인했다.
+
+---
+
+## 68. FE CCTVView 스트림 사용 방식 확정 (그리드=mosaic, 모달=개별)
+
+### 확정 내용
+- CCTVView에서 스트림을 아래 방식으로 사용한다.
+  - 그리드: `/api/streams/{group_no}/mosaic.mjpg`
+  - 상세 모달: `/api/streams/{group_no}/{slot_no}.mjpg`
+- MJPEG 특성상 브라우저 Network 탭에서 Pending 표시는 정상으로 간주한다.
+
+### 결과
+- FE에서 그리드 표시와 상세 표시의 연결 수가 분리되어 운영되는 구조가 확정되었다.
+
+---
+
+## 69. 테스트 영상 운용 상태 확정 (시연용 mp4)
+
+### 확정 내용
+- 컨테이너(`/app/videos`) 내에 시연용 mp4 파일들이 존재한다.
+  - `test.mp4`
+  - `test1.mp4`
+  - `test2.mp4`
+- 특정 코덱(예: AV1) 기반 파일은 디코딩 이슈가 발생할 수 있어 시연 대상에서 제외되었다.
+
+### 결과
+- 시연 기준으로 안정적으로 재생 가능한 mp4 파일만 스트림 입력으로 사용되는 상태가 확정되었다.
+
+---
+
+## 70. FE 화면 정책 확정 – 슬롯 상태는 online/offline만 사용
+
+### 확정 내용
+- FE 슬롯 상태는 `online | offline`만 사용한다.
+- 기본 상태는 online으로 간주하고,
+  - `<img @error>` 발생 시에만 offline으로 전환한다.
+- NO SIGNAL 오버레이는 offline일 때만 표시한다.
+
+### 결과
+- 연결 대기(pending/connecting) 상태로 화면을 가리지 않는 FE 표시 정책이 확정되었다.
+
+---
+
+## 71. 코드 변경 반영 방식 확정 – 소스 바인드 마운트 미사용
+
+### 확정 내용
+- 현재 backend 컨테이너는 소스 바인드 마운트를 사용하지 않고, 이미지 `COPY` 구조로 동작한다.
+- 따라서 Backend 코드 변경을 컨테이너에 반영하려면 아래가 필요하다.
+  - `docker compose up -d --build backend` (또는 backend-dev)
+
+### 결과
+- 코드 변경 → 재빌드/재기동이 필수라는 운영 규칙이 확정되었다.
 
 ---
 

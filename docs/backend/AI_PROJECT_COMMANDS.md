@@ -1244,3 +1244,42 @@ SELECT id, location FROM cctv WHERE group_no=1 AND cctv_index=1;
 ```
 
 ---
+
+## 80. WS 테스트 브로드캐스트 API 검증 (backend=8000)
+### 목적
+- WS 이벤트를 수동으로 발생시켜 FE 연동을 검증한다.
+### 결과
+- backend(8000)에서 WS push 정상 동작 확인.
+
+```bash
+curl -sS -X POST "http://localhost:8000/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_CREATED","group_no":1,"slot_no":1,"level":1,"event_type":"SMOKE","status":"ACTIVE"}'; echo
+```
+
+---
+
+## 81. WS 이벤트 단계별 시퀀스 검증 (CREATED → PROMOTED → RESOLVED)
+### 목적
+- 이벤트 생성/승격/종료 시 WS 메시지 흐름을 검증한다.
+### 결과
+- CREATED → PROMOTED → RESOLVED 순서로 수신 확인.
+
+```bash
+curl -sS -X POST "http://localhost:8000/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_CREATED","group_no":1,"slot_no":1,"level":1,"event_type":"SMOKE","status":"ACTIVE"}'; echo
+curl -sS -X POST "http://localhost:8000/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_PROMOTED","group_no":1,"slot_no":1,"level":2,"event_type":"FIRE","status":"ACTIVE"}'; echo
+curl -sS -X POST "http://localhost:8000/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_RESOLVED","group_no":1,"slot_no":1,"level":0,"event_type":"FIRE","status":"RESOLVED"}'; echo
+```
+
+---
+
+## 82. WS 기능 backend 이관 후 동작 검증 (backend-dev=8001 → backend=8000)
+### 목적
+- backend-dev에서 검증된 WS 기능이 backend(8000)에서도 동일 동작하는지 확인한다.
+### 결과
+- test-broadcast API 및 WS push가 backend에서도 정상 동작 확인.
+
+```bash
+curl -sS -X POST "http://localhost:8001/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_CREATED","group_no":1,"slot_no":1,"level":1,"event_type":"SMOKE","status":"ACTIVE"}'; echo
+curl -sS -X POST "http://localhost:8000/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_CREATED","group_no":1,"slot_no":1,"level":1,"event_type":"SMOKE","status":"ACTIVE"}'; echo
+```
+
+---

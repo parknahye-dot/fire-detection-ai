@@ -416,15 +416,16 @@ function connectWs() {
       // NOTE: 이벤트가 RESOLVED면 active가 사라질 수 있음
       await loadActiveEvents(selectedGroup.value);
 
-      // CREATED/PROMOTED 계열이면 자동 모달 오픈
-      // msg.type 값은 서버에서 정한 것을 따름(예: CREATED, PROMOTED, RESOLVED)
-      const t = String(msg?.type || "").toUpperCase();
+      // ✅ 서버는 EVENT_CREATED/EVENT_PROMOTED/EVENT_RESOLVED 형태가 올 수 있으므로 호환 처리
+      const raw = String(msg?.type || "").toUpperCase();
+      const t = raw.startsWith("EVENT_")
+        ? raw.slice("EVENT_".length)
+        : raw;
 
       if (t === "CREATED" || t === "PROMOTED") {
         await openModal(slot);
       } else if (t === "RESOLVED") {
-        // 해결 이벤트는 자동으로 닫지 않음(사용자 UX 고려)
-        // 필요하면 여기서 closeModal() 가능
+        // 기존 로직 유지
       }
     };
 

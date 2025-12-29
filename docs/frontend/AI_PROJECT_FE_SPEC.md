@@ -109,6 +109,12 @@
 - MySQL CLI 세션 문자셋이 `latin1`일 때 조회 결과가 ???로 보일 수 있음을 확인했습니다.
 - `--default-character-set=utf8mb4` 또는 `SET NAMES utf8mb4`로 출력이 정상화됨을 확인했습니다.
 
+### 7) (추가) 2025-12-28 기록과 2025-12-29 정책의 관계
+- 2025-12-28의 “삭제는 DB DELETE” 표현/검증은 당시 관측/정리 과정에서의 기록입니다.
+- 2025-12-29에 “슬롯 정체성 유지 + CLEAR(UPDATE) + UPSERT 재등록” 정책을 확정함에 따라,
+  - 최종 동작은 Backend API 스펙(DELETE 동작이 CLEAR인지, 실제 DELETE인지)에 맞춰 FE는 동일 UI 흐름을 유지합니다.
+  - FE는 DB 직접 조작이 아니라, **BE API 응답(ok)과 재조회(loadGroup) 결과**를 기준으로 화면을 동기화합니다.
+
 ---
 
 ## 현재 파일/경로 (FE)

@@ -27,6 +27,8 @@ npm run dev
 - Vite proxy를 통해 `/api/*` 요청을 backend로 전달합니다.
   - 예: `/api/streams/{group}/mosaic.mjpg`
   - 예: `/api/streams/{group}/{slot}.mjpg`
+- WebSocket도 동일하게 proxy 경로를 사용합니다.
+  - 예: `ws://localhost:5173/api/ws/events` → backend로 프록시
 
 ---
 
@@ -38,11 +40,22 @@ npm run dev
 
 ---
 
+## 실시간 이벤트(WS) 수신
+- Backend는 이벤트 발생 시 WebSocket으로 push 합니다.
+  - WS: `/api/ws/events`
+- FE는 WS 메시지를 수신하면 해당 슬롯의 상세 모달을 자동으로 오픈하는 방식으로 시연 동작을 구성합니다.
+
+---
+
 ## CCTVView (표시 데이터의 기준)
 - CCTVView는 스트림을 “요청해서 보여주기” 역할로 최소화합니다.
 - 슬롯/메타/이벤트 표시는 Backend API를 통해 DB 기준으로 조회하여 표시합니다.
   - 슬롯 메타(위치 등): `GET /api/cctv?group_no={group}`
   - Active 이벤트(유형/단계): `GET /api/events/active/list?group_no={group}`
+
+### 슬롯 수(현재 FE 기준)
+- 현재 FE 그리드는 **1그룹 = 12칸(4x3)** 을 사용합니다.
+- 스트림/상세 모달도 slot `1..12` 범위를 기준으로 동작합니다.
 
 ---
 

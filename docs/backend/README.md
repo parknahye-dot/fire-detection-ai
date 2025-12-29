@@ -8,6 +8,7 @@ AI 추론 결과를 수신해 이벤트를 **세션 단위로 관리·저장**�
 
 > 상태(현재 기준): **Backend + DB 기능 구현 및 검증 완료**, Frontend(FE)는 **연동 단계 진행 중**입니다.  
 > Backend-dev(8001)에서 검증 완료된 변경 사항은 **이미 backend(8000)로 이관**되어 운영 중입니다.  
+> (운영 원칙) 모든 변경은 **backend-dev(8001)** 에서 검증 완료 후, 동일 코드/스펙 기준으로 **backend(8000)** 에 이관하여 시연/운영합니다.  
 > AI 추론(모델 `.pt` 로딩/추론)은 Backend가 아니라 **별도 AI 컴포넌트**가 담당하며,  
 > Backend는 **AI 결과(JSON) 수신 + DB 저장 + 파일 저장 + SMS 제어 + 실시간 이벤트 푸시** 역할만 수행합니다.
 
@@ -92,6 +93,22 @@ EVENT_END_HOLD_SEC=10
 ### 실시간 스트림 / 이벤트
 - `GET /api/streams/{group_no}/{slot_no}.mjpg` (MJPEG)
 - `WS  /api/ws/events` (실시간 이벤트 push)
+
+#### FE 스트림 연동 정책 (확정)
+- Grid 화면:
+  - `/api/streams/{group_no}/mosaic.mjpg`
+  - 그룹당 1 connection
+- 상세 모달:
+  - `/api/streams/{group_no}/{slot_no}.mjpg`
+  - 선택 슬롯만 개별 connection
+
+#### WS 이벤트 소비 정책 (FE 기준)
+- `EVENT_CREATED`:
+  - 해당 slot 상세 모달 자동 오픈
+- `EVENT_PROMOTED`:
+  - 이미 열려 있으면 유지
+- `EVENT_RESOLVED`:
+  - 자동 닫지 않음 (수동 종료 정책)
 
 ### 이벤트 관리
 - `GET /api/events`
@@ -245,6 +262,20 @@ fire-project/
   ```bash
   docker compose up -d --no-deps --force-recreate backend backend-dev
   ```
+
+---
+
+### WebSocket Test Trigger
+
+- `POST /api/ws/test-broadcast`
+  - FE 연동/시연을 위한 수동 이벤트 트리거 (브로드캐스트)
+  - backend-dev(8001) 검증 후 backend(8000) 이관 완료
+
+### WS Quick Verify
+
+```bash
+curl -X POST http://localhost:8000/api/ws/test-broadcast   -H "Content-Type: application/json"   -d '{"type":"EVENT_CREATED","group_no":1,"slot_no":1,"level":1,"event_type":"SMOKE","status":"ACTIVE"}'
+```
 
 ---
 

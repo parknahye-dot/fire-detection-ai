@@ -133,10 +133,10 @@
 
         <div class="confirm-actions">
           <button class="btn-cancel" @click="closeDeleteModal">취소</button>
-          <button class="btn-danger" :disabled="!currentItem?.id" @click="confirmDelete">삭제</button>
+          <button class="btn-danger" :disabled="!isRegistered(currentItem)" @click="confirmDelete">삭제</button>
         </div>
 
-        <div class="modal-foot" v-if="!currentItem?.id">
+        <div class="modal-foot" v-if="!isRegistered(currentItem)">
           삭제 대상이 DB에 없습니다.
         </div>
       </div>
@@ -162,6 +162,11 @@ const slotMap = ref({})
 
 function keyOf(group, slot) {
   return `${group}-${slot}`
+}
+
+function isRegistered(it) {
+  const d = it?.device_id
+  return !!(d && String(d).trim())
 }
 
 function displayName(group, slot) {
@@ -198,7 +203,7 @@ function onPreviewError() {
   previewOffline.value = true
   streamSrc.value = ''
 }
-watch([page, selected], rebuildStream, { immediate: true })
+watch([page, selected], rebuildStream, { immediate: true }),
 
 /** 그룹 변경 시 목록 로드 */
 watch(
@@ -281,7 +286,8 @@ const addLocation = ref('')
 const addDeviceId = ref('')
 const addError = ref('')
 
-const addBlocked = computed(() => !!currentItem.value?.id)
+// ✅ soft delete(내용만 비움) 방식 대응: id가 아니라 device_id 존재 여부로 “등록됨” 판단
+const addBlocked = computed(() => isRegistered(currentItem.value))
 
 function openAddModal() {
   addError.value = ''

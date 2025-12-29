@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-AI (YOLO/Ultralytics) inference -> POST /events (backend-dev) sender
+AI (YOLO/Ultralytics) inference -> POST /api/ai/detections sender
+
 - input: video file (test1.mp4) or webcam/rtsp (ultralytics source)
-- output: POST http://localhost:8001/events with EventCreateIn schema
+- output: POST {BASE}/api/ai/detections with AiDetectionIn schema
+  {
+    "cctv_id": 1,
+    "level": 1|2,
+    "event_type": "FIRE"|"SMOKE",
+    "detected_at": "2025-12-29T09:00:00",
+    "confidence": 0.87,
+    "boxes": [{"x1":..,"y1":..,"x2":..,"y2":..,"label":"FIRE","score":0.87}, ...]
+  }
+
+주의:
+- 이 스크립트는 “추론을 자동으로 상시 돌리는 서비스”가 아니라,
+  사용자가 실행해주는 “전송기”입니다.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -44,17 +56,36 @@ def pick_event_type_and_level(labels: List[str]) -> Tuple[Optional[str], Optiona
     return None, None
 
 
-def build_events_url(api: str) -> str:
-    # api가 http://localhost:8001 or http://localhost:8001/events 둘 다 허용
-    api = api.rstrip("/")
-    if api.endswith("/events"):
-        return api
-    return api + "/events"
+def build_ai_url(base: str) -> str:
+    """
+    base:
+      - http://localhost:8001
+      - http://localhost:8001/api
+      - http://localhost:8001/api/ai
+      - http://localhost:8001/api/ai/detections
+    모두 허용하고 최종적으로 /api/ai/detections 로 귀결.
+    """
+    base = base.rstrip("/")
+
+    # 이미 detections까지 들어오면 그대로 사용
+    if base.endswith("/api/ai/detections"):
+        return base
+
+    # /api/ai 까지 들어오면 detections만 붙임
+    if base.endswith("/api/ai"):
+        return base + "/detections"
+
+    # /api 까지 들어오면 /ai/detections 붙임
+    if base.endswith("/api"):
+        return base + "/ai/detections"
+
+    # 그 외는 base + /api/ai/detections
+    return base + "/api/ai/detections"
 
 
 def result_to_boxes(r, allowed: set[str]) -> Tuple[List[Dict[str, Any]], List[str], Optional[float]]:
     """
-    YOLO 결과에서 boxes 배열을 /events 스키마에 맞게 변환
+    YOLO 결과에서 boxes 배열을 AiDetectionIn 스키마에 맞게 변환
     반환:
       boxes_payload: [{"x1","y1","x2","y2","label","score"}, ...]
       labels: ["FIRE","SMOKE", ...] (중복 가능)
@@ -100,8 +131,8 @@ def result_to_boxes(r, allowed: set[str]) -> Tuple[List[Dict[str, Any]], List[st
     return boxes_payload, labels, top_conf
 
 
-def post_event(
-    events_url: str,
+def post_detection(
+    ai_url: str,
     cctv_id: int,
     event_type: str,
     level: int,
@@ -122,11 +153,11 @@ def post_event(
         payload["confidence"] = confidence
 
     if dry_run:
-        print("[DRY_RUN] POST", events_url)
+        print("[DRY_RUN] POST", ai_url)
         print(json.dumps(payload, ensure_ascii=False))
         return {"ok": True, "data": {"dry_run": True}}
 
-    resp = requests.post(events_url, json=payload, timeout=timeout_sec)
+    resp = requests.post(ai_url, json=payload, timeout=timeout_sec)
     try:
         data = resp.json()
     except Exception:
@@ -142,8 +173,8 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--weights", required=True, help="e.g. weights/fire4.pt")
     p.add_argument("--source", required=True, help="e.g. videos/test1.mp4 (or rtsp/webcam)")
-    p.add_argument("--api", default="http://localhost:8001", help="base url or /events url")
-    p.add_argument("--cctv-id", type=int, default=1, help="backend CCTV id")
+    p.add_argument("--api", default="http://localhost:8001", help="base url (e.g. http://localhost:8001)")
+    p.add_argument("--cctv-id", type=int, default=1, help="backend CCTV id (DB cctv.id)")
     p.add_argument("--imgsz", type=int, default=640)
     p.add_argument("--conf", type=float, default=0.25, help="yolo conf threshold")
     p.add_argument("--every", type=int, default=5, help="process every Nth frame (>=1)")
@@ -155,14 +186,14 @@ def main() -> int:
     if args.every < 1:
         raise ValueError("--every must be >= 1")
 
-    events_url = build_events_url(args.api)
+    ai_url = build_ai_url(args.api)
 
     # 허용 라벨: 모델이 fire/smoke 형태일 가능성이 높으니 대문자 기준으로 필터
     allowed_labels = {"FIRE", "SMOKE"}
 
     print("[INFO] weights =", args.weights)
     print("[INFO] source  =", args.source)
-    print("[INFO] events  =", events_url)
+    print("[INFO] ai_url  =", ai_url)
     print("[INFO] cctv_id  =", args.cctv_id)
     print("[INFO] every   =", args.every)
     print("[INFO] cooldown=", args.min_interval_sec, "sec")
@@ -196,8 +227,8 @@ def main() -> int:
         detected_at = iso_now_local_seconds()
 
         try:
-            res = post_event(
-                events_url=events_url,
+            res = post_detection(
+                ai_url=ai_url,
                 cctv_id=args.cctv_id,
                 event_type=event_type,
                 level=level,

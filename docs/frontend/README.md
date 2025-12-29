@@ -38,6 +38,14 @@ npm run dev
 
 ---
 
+## CCTVView (표시 데이터의 기준)
+- CCTVView는 스트림을 “요청해서 보여주기” 역할로 최소화합니다.
+- 슬롯/메타/이벤트 표시는 Backend API를 통해 DB 기준으로 조회하여 표시합니다.
+  - 슬롯 메타(위치 등): `GET /api/cctv?group_no={group}`
+  - Active 이벤트(유형/단계): `GET /api/events/active/list?group_no={group}`
+
+---
+
 ## ManageView (CCTV 관리)
 - 그룹(1~16) × 슬롯(1~12) 구조로 CCTV를 관리합니다.
 - CCTV 번호는 `{group}-{slot}`로 고정(표시 전용)입니다.
@@ -53,7 +61,8 @@ npm run dev
 
 ### 삭제
 - [삭제] 버튼 클릭 시 “정말로 삭제하시겠습니까?” 확인 모달을 거칩니다.
-- 삭제는 DB에서 해당 CCTV를 DELETE하여 슬롯을 빈 상태로 만듭니다.
+- 삭제는 슬롯을 비우는 동작(CLEAR)이며, 슬롯 row 자체를 제거하지 않는 정책을 기본으로 합니다.
+- 삭제 후 재추가는 동일 슬롯에 대해 POST를 수행하면 UPSERT로 다시 채워지는 방식입니다.
 
 ---
 

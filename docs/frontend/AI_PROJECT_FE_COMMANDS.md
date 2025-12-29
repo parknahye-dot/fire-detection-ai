@@ -145,3 +145,67 @@ curl -s -D- -o /dev/null "http://localhost:8000/api/streams/2/1.mjpg"
 docker compose up -d --build backend
 ```
 - 역할: backend 이미지 재빌드 및 컨테이너 재기동
+
+---
+
+## 2025-12-29
+
+### (증상 확인) 슬롯 삭제 후 재추가 시 “이미 등록됨” 발생 원인 확인
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+USE fire_db;
+SELECT id, group_no, cctv_index, device_id, location, status, updated_at
+FROM cctv
+WHERE group_no=1 AND cctv_index=1
+LIMIT 5;
+"
+```
+- 역할: 삭제 후에도 `(group_no, cctv_index)` 슬롯 row가 남아있는지 확인(슬롯 정체성 유지/재사용 여부 판단)
+
+### (정상 동작 확인) 슬롯 재등록(UPSERT)로 device_id/location/status 갱신
+```bash
+curl -s -X POST "http://localhost:8001/api/cctv" \
+  -H "Content-Type: application/json" \
+  -d '{"group_no":1,"cctv_index":1,"device_id":"test1.mp4","location":"테스트","status":"ONLINE","is_primary":0}'
+```
+- 역할: 동일 슬롯에 대해 POST로 재등록 시, 기존 row를 재사용(UPSERT)하여 device_id/location/status 갱신되는지 확인
+
+### (검증) 슬롯 재등록 결과 DB 반영 확인
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+USE fire_db;
+SELECT id, group_no, cctv_index, device_id, location, status, updated_at
+FROM cctv
+WHERE group_no=1 AND cctv_index=1;
+"
+```
+- 역할: UPSERT 결과가 DB에 반영되었는지 확인
+
+### (한글 출력 깨짐 해결) MySQL CLI 세션 문자셋 지정
+```bash
+docker compose exec -T db mysql --default-character-set=utf8mb4 -uroot -proot -e "
+USE fire_db;
+SELECT id, location FROM cctv WHERE group_no=1 AND cctv_index=1;
+"
+```
+- 역할: DB 저장은 정상이나, CLI 세션(character_set_client/results)이 latin1일 때 한글이 ???로 보이는 문제를 회피
+
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+SET NAMES utf8mb4;
+USE fire_db;
+SELECT id, location FROM cctv WHERE group_no=1 AND cctv_index=1;
+"
+```
+- 역할: CLI 세션에서 즉시 문자셋을 utf8mb4로 맞춘 뒤 조회하여 출력 깨짐을 방지
+
+### (참고) 현재 MySQL 세션 문자셋/콜레이션 확인
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+SHOW VARIABLES LIKE 'character_set_%';
+SHOW VARIABLES LIKE 'collation%';
+"
+```
+- 역할: 세션/서버 문자셋 상태 확인(출력 문제 원인 파악)
+
+---

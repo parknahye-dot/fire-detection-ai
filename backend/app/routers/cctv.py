@@ -66,20 +66,80 @@ class CctvCreateIn(BaseModel):
 @router.post("")
 def create_cctv(payload: CctvCreateIn):
     """
-    CCTV 등록
-    - Unique(group_no, cctv_index) 중복이면 409
+    CCTV 등록 (UPSERT)
+    - (group_no, cctv_index) 슬롯 row가 없으면 INSERT
+    - 슬롯 row가 이미 있으면:
+      - device_id가 비어있으면(CLEAR된 슬롯) UPDATE로 재등록 허용
+      - device_id가 비어있지 않으면(이미 등록된 슬롯) 409
     """
-    sql = """
-    INSERT INTO cctv (group_no, cctv_index, device_id, location, status, is_primary)
-    VALUES (%s, %s, %s, %s, %s, %s)
-    """
-
     try:
         conn = get_conn()
         try:
             with conn.cursor() as cur:
+                # ✅ 같은 슬롯이 있나 먼저 잠그고 확인
                 cur.execute(
-                    sql,
+                    """
+                    SELECT id, device_id
+                    FROM cctv
+                    WHERE group_no=%s AND cctv_index=%s
+                    FOR UPDATE
+                    """,
+                    (payload.group_no, payload.cctv_index),
+                )
+                exist = cur.fetchone()
+
+                if exist:
+                    exist_id = int(exist["id"] if isinstance(exist, dict) else exist[0])
+                    exist_device = (exist.get("device_id") if isinstance(exist, dict) else exist[1]) if exist else None
+                    exist_device = (str(exist_device).strip() if exist_device is not None else "")
+
+                    # ✅ 이미 등록된 슬롯이면 409 유지
+                    if exist_device:
+                        raise HTTPException(
+                            status_code=409,
+                            detail={
+                                "code": "CCTV_SLOT_CONFLICT",
+                                "message": "CCTV slot already exists (group_no, cctv_index)",
+                                "details": {"group_no": payload.group_no, "cctv_index": payload.cctv_index},
+                            },
+                        )
+
+                    # ✅ CLEAR된 슬롯이면 UPDATE로 “재등록” 처리
+                    cur.execute(
+                        """
+                        UPDATE cctv
+                        SET device_id=%s,
+                            location=%s,
+                            status=%s,
+                            is_primary=%s
+                        WHERE id=%s
+                        """,
+                        (
+                            payload.device_id,
+                            payload.location,
+                            payload.status,
+                            payload.is_primary,
+                            exist_id,
+                        ),
+                    )
+
+                    cur.execute(
+                        """
+                        SELECT id, group_no, cctv_index, device_id, location, status, is_primary, created_at, updated_at
+                        FROM cctv
+                        WHERE id=%s
+                        """,
+                        (exist_id,),
+                    )
+                    row = cur.fetchone()
+                    return {"ok": True, "data": {"item": row, "action": "UPSERTED"}}
+
+                # ✅ 슬롯 row가 없으면 INSERT
+                cur.execute(
+                    """
+                    INSERT INTO cctv (group_no, cctv_index, device_id, location, status, is_primary)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
                     (
                         payload.group_no,
                         payload.cctv_index,
@@ -90,33 +150,36 @@ def create_cctv(payload: CctvCreateIn):
                     ),
                 )
                 new_id = cur.lastrowid
+
                 cur.execute(
                     """
                     SELECT id, group_no, cctv_index, device_id, location, status, is_primary, created_at, updated_at
                     FROM cctv
-                    WHERE id = %s
+                    WHERE id=%s
                     """,
                     (new_id,),
                 )
                 row = cur.fetchone()
+                return {"ok": True, "data": {"item": row, "action": "CREATED"}}
+
         finally:
             conn.close()
 
-        return {"ok": True, "data": {"item": row}}
-
+    except HTTPException:
+        raise
     except Exception as e:
         msg = str(e)
+        # 혹시라도 유니크 충돌이 나면 409로 정리
         if "Duplicate entry" in msg:
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "CCTV_SLOT_CONFLICT",
                     "message": "CCTV slot already exists (group_no, cctv_index)",
-                    "details": {},
+                    "details": {"group_no": payload.group_no, "cctv_index": payload.cctv_index},
                 },
             )
         raise HTTPException(status_code=500, detail=msg)
-
 
 class CctvUpdateIn(BaseModel):
     # ✅ 시연 정책: device_id(연동코드)는 고정(수정 불가), 위치만 수정
@@ -129,7 +192,7 @@ class CctvUpdateIn(BaseModel):
 def update_cctv(cctv_id: int, payload: CctvUpdateIn):
     """
     CCTV 수정 (ManageView 저장용)
-    - 시연 정책: location(위치)만 수정 가능
+    - 시연 정책: location(위치)만 수정 가능 (+ 상태/primary)
     """
     if cctv_id < 1:
         raise HTTPException(status_code=400, detail="cctv_id must be >= 1")
@@ -193,8 +256,9 @@ def update_cctv(cctv_id: int, payload: CctvUpdateIn):
 @router.delete("/{cctv_id}")
 def delete_cctv(cctv_id: int):
     """
-    CCTV 삭제 (정책: 비활성화 없이 DELETE만)
-    - 단, event 등에서 참조 중이면 FK 때문에 삭제가 거절됨 → 409로 명확히 반환
+    CCTV 삭제 (슬롯 고정 정책: row 삭제 금지)
+    - 실제 DELETE 대신 '빈 슬롯'으로 초기화(UPDATE)
+    - 이렇게 해야 cctv.id가 고정되어, AI 이벤트/로그/파일 저장이 안정적으로 연결됨
     """
     if cctv_id < 1:
         raise HTTPException(status_code=400, detail="cctv_id must be >= 1")
@@ -203,7 +267,10 @@ def delete_cctv(cctv_id: int):
         conn = get_conn()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT id, group_no, cctv_index FROM cctv WHERE id=%s", (cctv_id,))
+                cur.execute(
+                    "SELECT id, group_no, cctv_index, device_id FROM cctv WHERE id=%s FOR UPDATE",
+                    (cctv_id,),
+                )
                 row = cur.fetchone()
                 if not row:
                     raise HTTPException(
@@ -211,22 +278,19 @@ def delete_cctv(cctv_id: int):
                         detail={"code": "CCTV_NOT_FOUND", "message": "cctv not found", "details": {"cctv_id": cctv_id}},
                     )
 
-                try:
-                    cur.execute("DELETE FROM cctv WHERE id=%s", (cctv_id,))
-                except pymysql.err.IntegrityError:
-                    # ✅ FK constraint (event → cctv) 등으로 삭제 불가
-                    raise HTTPException(
-                        status_code=409,
-                        detail={
-                            "code": "CCTV_DELETE_CONFLICT",
-                            "message": "CCTV is referenced by other records (e.g. events). Delete related records first.",
-                            "details": {"cctv_id": cctv_id, "group_no": row.get("group_no"), "cctv_index": row.get("cctv_index")},
-                        },
-                    )
+                # ✅ 슬롯은 유지, 내용만 비움 (id 고정)
+                cur.execute(
+                    """
+                    UPDATE cctv
+                    SET device_id='', location=NULL, status='OFFLINE', is_primary=0
+                    WHERE id=%s
+                    """,
+                    (cctv_id,),
+                )
         finally:
             conn.close()
 
-        return {"ok": True, "deleted_id": cctv_id}
+        return {"ok": True, "deleted_id": cctv_id, "action": "CLEARED"}
 
     except HTTPException:
         raise

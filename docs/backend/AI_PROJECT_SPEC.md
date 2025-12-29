@@ -157,9 +157,9 @@ fire-project/
 
 ### 확정 내용
 - CCTV 관리 API 구현
-  - `GET /cctv`
-  - `POST /cctv`
-  - `DELETE /cctv/{cctv_id}`
+  - `GET /api/cctv`
+  - `POST /api/cctv`
+  - `DELETE /api/cctv/{cctv_id}`
 - 운영 정책:
   - CCTV 비활성화 없음
   - DELETE만 허용
@@ -174,8 +174,8 @@ fire-project/
 
 ### 확정 내용
 - AI 감지 결과 수신 API 구현
-  - `POST /events`
-  - `GET /events`
+  - `POST /api/events`
+  - `GET /api/events`
 - 이벤트 및 박스 저장:
   - `event`
   - `event_box`
@@ -276,7 +276,7 @@ fire-project/
 ## 18. Backend API 성공 응답 구조 통일
 
 ### CCTV API
-- `POST /cctv`
+- `POST /api/cctv`
 ```json
 {
   "ok": true,
@@ -286,7 +286,7 @@ fire-project/
 }
 ```
 
-- `GET /cctv`
+- `GET /api/cctv`
 ```json
 {
   "ok": true,
@@ -298,7 +298,7 @@ fire-project/
 ```
 
 ### Events API
-- `POST /events`
+- `POST /api/events`
 ```json
 {
   "ok": true,
@@ -309,7 +309,7 @@ fire-project/
 }
 ```
 
-- `GET /events`
+- `GET /api/events`
 ```json
 {
   "ok": true,
@@ -386,11 +386,11 @@ fire-project/
 - AI 추론 스크립트 실행으로 이벤트 전송 성공
   - 실행 환경: `.venv-ai`
   - 전송 대상: `backend-dev` (http://localhost:8001)
-  - 전송 엔드포인트: `POST /events`
+  - 전송 엔드포인트: `POST /api/events`
   - 입력: `weights/fire4.pt`, `videos/test1.mp4`, `cctv_id=1`
 - 실행 결과:
   - 스크립트가 이벤트 전송 성공 로그(`[SENT]`)를 출력
-  - `GET /events` 조회 결과에서 신규 이벤트가 추가됨을 확인
+  - `GET /api/events` 조회 결과에서 신규 이벤트가 추가됨을 확인
 
 ### 결과
 - AI 추론 → API 전송 → DB 저장 → 조회까지 E2E 흐름이 실증됨
@@ -413,7 +413,7 @@ fire-project/
 ## 25. 이벤트 중복 방지 로직 구현 및 검증
 
 ### 확정 내용
-- `POST /events` 처리 시,
+- `POST /api/events` 처리 시,
   - 동일 CCTV에 `NEW` 상태 이벤트가 존재하면 기존 이벤트를 재사용한다.
   - 신규 `event` INSERT는 수행하지 않는다.
 
@@ -439,7 +439,7 @@ fire-project/
 ## 27. 이벤트 세션 관측 강화 – action 분기 및 필드 갱신 규칙 확정
 
 ### 확정 내용
-- `POST /events` 응답은 생성/변화 유무를 `action`으로 반환한다.
+- `POST /api/events` 응답은 생성/변화 유무를 `action`으로 반환한다.
   - `CREATED` : 신규 이벤트 INSERT
   - `PROMOTED` : 기존 활성 이벤트의 level 승격
   - `NOOP` : 신규 생성/승격 없음(기존 활성 이벤트 유지)
@@ -463,15 +463,15 @@ fire-project/
 
 ### 확정 내용
 - 이벤트 종료 API 2종을 제공한다.
-  - `POST /events/active/resolve?cctv_id={id}` : CCTV 기준 최신 활성 이벤트(NEW) 종료
-  - `POST /events/{event_id}/resolve` : 이벤트 ID 기준 종료
+  - `POST /api/events/active/resolve?cctv_id={id}` : CCTV 기준 최신 활성 이벤트(NEW) 종료
+  - `POST /api/events/{event_id}/resolve` : 이벤트 ID 기준 종료
 
 - 동작 정책
   - `NEW → RESOLVED` 로 상태 변경한다.
   - 종료 대상이 없으면 멱등(NOOP)으로 처리한다.
 
 ### 결과
-- `POST /events/active/resolve` 호출 후 `GET /events/active?cctv_id=...` 가 `item:null` 을 반환하는 것을 확인했다.
+- `POST /api/events/active/resolve` 호출 후 `GET /api/events/active?cctv_id=...` 가 `item:null` 을 반환하는 것을 확인했다.
 
 ---
 
@@ -492,7 +492,7 @@ fire-project/
 
 ### 확정 내용
 - 그룹 4x4 조회 API를 제공한다.
-  - `GET /groups/{group_no}/grid`
+  - `GET /api/groups/{group_no}/grid`
 
 - 반환 정책
   - `cctv_index=1..16` 기준으로 항상 16칸을 반환한다.
@@ -514,7 +514,7 @@ fire-project/
 ## 31. active 이벤트 조회 응답 구조 확정 (cctv + active_event)
 
 ### 확정 내용
-- `GET /events/active?cctv_id={id}` 는 다음을 반환한다.
+- `GET /api/events/active?cctv_id={id}` 는 다음을 반환한다.
   - active가 있으면: `data.item` 내부에 `{ cctv, active_event }` 구조로 반환
   - active가 없으면: `data.item = null` 반환
 
@@ -528,7 +528,7 @@ fire-project/
 
 ### 확정 내용
 - 그룹 단위 active 이벤트 목록 조회 API를 제공한다.
-  - `GET /events/active/list?group_no={1..16}`
+  - `GET /api/events/active/list?group_no={1..16}`
 - 반환 구조
   - `data.items[]`는 `{ cctv, active_event }` 구조로 반환한다.
 
@@ -541,7 +541,7 @@ fire-project/
 ## 33. 이벤트 목록 조회 응답 구조 확정 (cctv + event)
 
 ### 확정 내용
-- `GET /events?limit=&offset=` 목록 응답은 항목 단위로 CCTV를 함께 포함한다.
+- `GET /api/events?limit=&offset=` 목록 응답은 항목 단위로 CCTV를 함께 포함한다.
 - 반환 구조
   - `data.items[]`는 `{ cctv, event }` 구조로 반환한다.
 
@@ -554,12 +554,12 @@ fire-project/
 
 ### 확정 내용
 - 이벤트 단건 조회 API를 제공한다.
-  - `GET /events/{event_id}?log_limit={n}`
+  - `GET /api/events/{event_id}?log_limit={n}`
 - 반환 구조
   - `data.item` 내부에 `{ cctv, event, action_logs }` 구조로 반환한다.
 
 ### 결과
-- `GET /events/17?log_limit=20` 응답에서
+- `GET /api/events/17?log_limit=20` 응답에서
   - `action_logs` 배열에 `CREATE` 로그가 포함되어 반환됨을 확인했다.
 
 ---
@@ -722,7 +722,7 @@ fire-project/
 ## 45. 이벤트 목록 조회 필터 확장 – status / cctv_id / level
 
 ### 확정 내용
-- `GET /events` 목록 조회에서 필터 쿼리 파라미터를 지원한다.
+- `GET /api/events` 목록 조회에서 필터 쿼리 파라미터를 지원한다.
   - `status` (예: `NEW`, `RESOLVED`)
   - `cctv_id` (정수)
   - `level` (정수)
@@ -730,24 +730,26 @@ fire-project/
 
 ### 결과
 - 아래 호출들이 정상 응답하며, 조건에 맞는 목록이 반환됨을 확인했다.
-  - `GET /events?status=NEW&limit=5&offset=0`
-  - `GET /events?cctv_id=1&level=2&limit=5&offset=0`
+  - `GET /api/events?status=NEW&limit=5&offset=0`
+  - `GET /api/events?cctv_id=1&level=2&limit=5&offset=0`
 
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+---
 
 ## 46. Events 라우터 정리 및 라우트 등록 검증 (backend-dev)
 
 ### 확정 내용
 - `events.py`에서 정의된 라우트들이 `backend-dev`의 OpenAPI에 등록되는 것을 확인했다.
 - `backend-dev`에서 events 라우트 목록을 확인했을 때 아래 경로들이 포함되어 있었다.
-  - `/events/active/list`
-  - `/events/active`
-  - `/events/{event_id}`
-  - `/events` (GET/POST)
-  - `/events/active/resolve`
-  - `/events/{event_id}/resolve`
+  - `/api/events/active/list`
+  - `/api/events/active`
+  - `/api/events/{event_id}`
+  - `/api/events` (GET/POST)
+  - `/api/events/active/resolve`
+  - `/api/events/{event_id}/resolve`
 
 ### 결과
 - `backend-dev(8001)` 기준으로 events 관련 라우트가 정상 로딩/노출됨이 확정되었다.
@@ -757,7 +759,7 @@ fire-project/
 ## 47. 이벤트 종료 동작 검증 – event_id 기준 멱등 + action log 적재 확인
 
 ### 확정 내용
-- `POST /events/{event_id}/resolve` 호출 시,
+- `POST /api/events/{event_id}/resolve` 호출 시,
   - 대상 이벤트가 이미 `RESOLVED`이면 멱등(NOOP)으로 응답한다.
 - DB 조회에서 `event_action_log`에 `RESOLVE` 로그가 적재되어 있음을 확인했다.
 - 동일 이벤트의 기존 로그(`CREATE`, `SEND_SMS`)와 함께 조회되는 것을 확인했다.
@@ -770,8 +772,8 @@ fire-project/
 ## 48. active 이벤트 조회/종료 동작 검증 – null 응답 및 NOOP 확인
 
 ### 확정 내용
-- `GET /events/active?cctv_id={id}` 호출 시 active가 없으면 `data.item=null`을 반환한다.
-- `POST /events/active/resolve?cctv_id={id}` 호출 시 active가 없으면 `action=NOOP`으로 응답한다.
+- `GET /api/events/active?cctv_id={id}` 호출 시 active가 없으면 `data.item=null`을 반환한다.
+- `POST /api/events/active/resolve?cctv_id={id}` 호출 시 active가 없으면 `action=NOOP`으로 응답한다.
 
 ### 결과
 - active 조회/종료 API가 정상 동작하고, 멱등 처리가 확정되었다.
@@ -779,6 +781,8 @@ fire-project/
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+---
 
 ## 49. 이벤트 세션 종료 기준(hold) 확정 – 10초
 
@@ -875,9 +879,7 @@ fire-project/
 
 ---
 
----
-
-## 53. 컨테이너/호스트 시간대 확인 (UTC vs KST)
+## 54. 컨테이너/호스트 시간대 확인 (UTC vs KST)
 
 ### 확인
 - backend-dev 컨테이너 시간
@@ -896,7 +898,7 @@ fire-project/
 
 ---
 
-## 54. 이벤트 파일 저장 경로 검증 – `/data` 마운트 및 실제 파일 존재 확인
+## 55. 이벤트 파일 저장 경로 검증 – `/data` 마운트 및 실제 파일 존재 확인
 
 ### 확인
 - 컨테이너 기준 저장 경로 확인
@@ -919,7 +921,7 @@ fire-project/
 
 ---
 
-## 55. Clip 다운로드 API 검증 – `GET /api/events/{event_id}/clip`
+## 56. Clip 다운로드 API 검증 – `GET /api/events/{event_id}/clip`
 
 ### 확인
 - Clip 존재 이벤트(예: 26) 다운로드/해시 검증
@@ -942,7 +944,7 @@ fire-project/
 
 ---
 
-## 56. Health 경로 확정 및 backend-dev/backend 이관 검증
+## 57. Health 경로 확정 및 backend-dev/backend 이관 검증
 
 ### 확인
 - backend-dev (8001)
@@ -951,7 +953,8 @@ fire-project/
 - backend (8000)
   - `docker compose up -d --build backend`
   - `curl -s -i http://localhost:8000/api/health | head -n 15`
-  - `curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8000/api/events/26/clip`
+  - `curl -s -o /dev/null -w "%{http_code}
+" http://localhost:8000/api/events/26/clip`
 
 ### 결과
 - 헬스 체크는 `/api/health`로 동작함을 확인했다.
@@ -962,11 +965,12 @@ fire-project/
 
 ---
 
-## 57. OpenAPI/Swagger 경로 확인 및 JSON 파싱 검증
+## 58. OpenAPI/Swagger 경로 확인 및 JSON 파싱 검증
 
 ### 확인
 - Swagger UI
-  - `curl -s -o /dev/null -w "docs=%{http_code}\n" http://localhost:8001/docs`
+  - `curl -s -o /dev/null -w "docs=%{http_code}
+" http://localhost:8001/docs`
 - OpenAPI JSON (기본 경로)
   - `curl -i http://localhost:8001/openapi.json | head -n 20`
 - OpenAPI JSON (api prefix 경로 시도)
@@ -984,10 +988,9 @@ fire-project/
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
 
-
 ---
 
-## 58. 실시간 이벤트 푸시(WebSocket) 추가 및 검증
+## 59. 실시간 이벤트 푸시(WebSocket) 추가 및 검증
 
 ### 확정 내용
 - 실시간 이벤트 푸시용 WebSocket 엔드포인트를 추가했다.
@@ -1014,7 +1017,7 @@ fire-project/
 
 ---
 
-## 59. MJPEG 스트림 API 추가 및 영상 출력 검증
+## 60. MJPEG 스트림 API 추가 및 영상 출력 검증
 
 ### 확정 내용
 - CCTV 테스트용 MJPEG 스트림 API를 추가했다.
@@ -1038,7 +1041,7 @@ fire-project/
 
 ---
 
-## 60. Backend 구현 범위 종료 시점 확정
+## 61. Backend 구현 범위 종료 시점 확정
 
 ### 확정 내용
 - Backend 구현 범위는 아래 기능까지 완료된 상태로 확정한다.
@@ -1051,6 +1054,35 @@ fire-project/
 ### 결과
 - Backend는 FE 연동 및 시연을 위한 기능 준비 상태에 도달했다.
 - 이후 작업은 FE 연동 및 시연 시나리오 구성 단계로 전환한다.
+
+---
+
+## 62. CCTV 삭제 후 재등록(UPSERT) 동작 확정
+
+### 확정 내용
+- CCTV 삭제(DELETE) 이후에도 해당 슬롯(row)이 DB에 남아 있는 상태가 존재할 수 있다.
+  - `group_no`/`cctv_index` 기준으로 row가 유지되고, `device_id`가 NULL인 상태로 관측되었다.
+- 동일 슬롯에 대해 `POST /api/cctv`로 재등록을 시도하면,
+  - 신규 row 생성이 아니라 기존 row를 갱신(UPSERT)하여 재사용한다.
+
+### 결과
+- 동일 슬롯 재등록 시 `action="UPSERTED"`로 응답되고, 동일 `id`가 유지된 채 `device_id/location/status`가 갱신됨을 확인했다.
+
+---
+
+## 63. MySQL CLI 한글 출력(???) 원인 및 확인 절차 확정
+
+### 확정 내용
+- MySQL 서버(`character_set_server`, `character_set_database`)는 `utf8mb4`로 설정되어 있으나,
+  - CLI 접속 시 `character_set_client/connection/results`가 `latin1`로 잡히는 상태를 관측했다.
+- 이 경우 DB 값이 깨진 것이 아니라, CLI 출력 인코딩 문제로 한글이 `???`로 보일 수 있다.
+- 아래 방식으로 정상 출력이 가능함을 확인했다.
+  - `mysql --default-character-set=utf8mb4 ...`
+  - 또는 세션 내 `SET NAMES utf8mb4;`
+
+### 결과
+- 동일 row의 `location`이 일반 조회에서는 `???`로 보였으나,
+  - `--default-character-set=utf8mb4` 또는 `SET NAMES utf8mb4` 적용 후 `테스트`로 정상 출력됨을 확인했다.
 
 ---
 

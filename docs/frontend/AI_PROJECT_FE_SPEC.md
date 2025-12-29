@@ -74,6 +74,43 @@
 
 ---
 
+## 2025-12-29 (CCTVView: DB 기반 메타/이벤트 표시 + 삭제/재추가 정책 확정)
+
+### 1) CCTVView 파일 위치 확정
+- 실제 사용 파일 경로를 재확인했습니다.
+  - `frontend/src/view/CCTVView.vue`
+
+### 2) CCTVView: 모자이크 1연결 + 오버레이 12칸 유지
+- 그리드는 `/api/streams/{group}/mosaic.mjpg` 1연결로 표시합니다.
+- 클릭 영역만 12칸 오버레이로 분리하여 모달을 오픈합니다.
+- 모달은 `/api/streams/{group}/{slot}.mjpg`로 개별 1연결만 사용합니다.
+
+### 3) 슬롯 메타(라벨/위치) 표시를 DB 기준으로 전환(AS-IS)
+- CCTVView에서 슬롯 메타를 BE API로 조회하여 표시하는 흐름을 반영했습니다.
+  - `GET /api/cctv?group_no={group}&limit=200&offset=0`
+- 슬롯별 표시:
+  - 위치(location): DB `cctv.location` 값 표시
+  - CCTV id: DB `cctv.id` 값 표시(모달에서 확인)
+
+### 4) Active 이벤트(유형/단계) 표시를 DB 기준으로 전환(AS-IS)
+- CCTVView에서 “현재 진행중(NEW)” 이벤트만 조회하여 유형/단계를 표시합니다.
+  - `GET /api/events/active/list?group_no={group}`
+- `/api/events/active?cctv_id=...`에서 item이 null인 경우는,
+  - 해당 CCTV의 최신 이벤트가 `RESOLVED` 상태로 전환되어 NEW가 없다는 의미로 관측되었습니다.
+
+### 5) 삭제 후 재추가 불가(“이미 등록됨”) 원인 및 정책 확정
+- 삭제 이후에도 `(group_no, cctv_index)` 슬롯 row가 DB에 남아있는 상태를 확인했습니다.
+- 슬롯 정체성을 유지하는 정책상,
+  - 삭제는 “슬롯 row 제거”가 아니라 **슬롯 row 유지 + 내용 비움(CLEAR)** 로 확정합니다.
+- 재추가는 동일 슬롯에 대해 POST를 수행하면 **UPSERT로 device_id/location/status가 갱신**되는 방식으로 동작함을 확인했습니다.
+
+### 6) 한글 출력 “???” 현상(AS-IS)
+- DB 저장 자체는 정상으로 확인되었습니다.
+- MySQL CLI 세션 문자셋이 `latin1`일 때 조회 결과가 ???로 보일 수 있음을 확인했습니다.
+- `--default-character-set=utf8mb4` 또는 `SET NAMES utf8mb4`로 출력이 정상화됨을 확인했습니다.
+
+---
+
 ## 현재 파일/경로 (FE)
 - FE 문서 디렉토리: `docs/frontend/`
   - `AI_PROJECT_FE_FUNCTIONAL_SPEC.md` (개념 고정)

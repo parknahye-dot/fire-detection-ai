@@ -1127,7 +1127,6 @@ docker exec -it fire-project-backend-dev-1 ls -la /app/videos
 - 다음 단계: FE(CCTVView.vue)에서 WS 수신 → 해당 슬롯 모달 자동 오픈 + MJPEG 표시
 ```
 
-
 ---
 
 ## 75. MJPEG 스트림 응답(backend=8000) 검증
@@ -1167,6 +1166,81 @@ SELECT id, group_no, cctv_index, device_id, location
 FROM cctv
 WHERE group_no=2 AND cctv_index=1;
 "'
+```
+
+---
+
+## 78. CCTV 삭제(CLEARED) 후 재등록(UPSERT) 검증
+### 목적
+- 삭제 후 동일 슬롯(group_no, cctv_index)에 재등록이 가능한지 확인한다.
+### 결과
+- DELETE 후 device_id=NULL 상태 확인, POST 재등록 후 동일 id에 값이 채워짐을 확인한다.
+
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+USE fire_db;
+SELECT id, group_no, cctv_index, device_id, location, status, updated_at
+FROM cctv
+WHERE group_no=1 AND cctv_index=1
+LIMIT 5;
+"
+```
+
+```bash
+curl -s -X DELETE "http://localhost:8001/api/cctv/37"
+```
+
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+USE fire_db;
+SELECT id, group_no, cctv_index, device_id, location, status, updated_at
+FROM cctv
+WHERE group_no=1 AND cctv_index=1
+LIMIT 5;
+"
+```
+
+```bash
+curl -s -X POST "http://localhost:8001/api/cctv"   -H "Content-Type: application/json"   -d '{"group_no":1,"cctv_index":1,"device_id":"test1.mp4","location":"테스트","status":"ONLINE","is_primary":0}'
+```
+
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+USE fire_db;
+SELECT id, group_no, cctv_index, device_id, location, status, updated_at
+FROM cctv
+WHERE group_no=1 AND cctv_index=1;
+"
+```
+
+---
+
+## 79. MySQL CLI 한글 출력(utf8mb4) 검증
+### 목적
+- DB에 저장된 한글(location 등)이 MySQL CLI 출력에서 깨지지 않음을 확인한다.
+### 결과
+- --default-character-set=utf8mb4 및 SET NAMES utf8mb4 적용 시 정상 출력 확인.
+
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+USE fire_db;
+SELECT id, location FROM cctv WHERE group_no=1 AND cctv_index=1;
+"
+```
+
+```bash
+docker compose exec -T db mysql --default-character-set=utf8mb4 -uroot -proot -e "
+USE fire_db;
+SELECT id, location FROM cctv WHERE group_no=1 AND cctv_index=1;
+"
+```
+
+```bash
+docker compose exec -T db mysql -uroot -proot -e "
+SET NAMES utf8mb4;
+USE fire_db;
+SELECT id, location FROM cctv WHERE group_no=1 AND cctv_index=1;
+"
 ```
 
 ---

@@ -157,6 +157,81 @@ docker compose up -d --build backend
 
 ## 2025-12-29
 
+### backend-dev 빌드+기동(검증용: 8001)
+```bash
+cd ~/Projects/fire-project
+docker compose up -d --build backend-dev
+docker compose logs -f --tail 100 backend-dev
+```
+- 역할: backend-dev 컨테이너(8001) 재빌드 및 기동, 로그로 정상 부팅 확인
+
+### backend-dev Health 엔드포인트 확인
+```bash
+curl -s -o /dev/null -w "%{http_code}
+" http://localhost:8001/api/health
+curl -s -o /dev/null -w "%{http_code}
+" http://localhost:8001/health
+```
+- 역할: `/api/health` 200 확인, `/health` 404(라우팅 없음) 확인
+
+### OpenAPI에서 스트림/WS 라우트 존재 확인
+```bash
+curl -s http://localhost:8001/openapi.json | head -n 5
+```
+- 역할: openapi.json이 200으로 내려오며, paths에 streams/ws 등이 노출되는지 확인
+
+### MJPEG 스트림은 HEAD가 아니라 GET로 검증
+```bash
+curl -I http://localhost:8001/api/streams/1/1.mjpg
+curl -v http://localhost:8001/api/streams/1/1.mjpg -o /dev/null
+curl -v http://localhost:8001/api/streams/1/mosaic.mjpg -o /dev/null
+```
+- 역할: `curl -I`(HEAD)는 405가 될 수 있음(라우트가 GET만 지원) → `curl -v GET`로 200 OK 확인
+
+### DB 기준 CCTV 목록 확인(backend-dev)
+```bash
+curl -s "http://localhost:8001/api/cctv?group_no=1&limit=50"
+```
+- 역할: group 1 슬롯들의 DB row(id, device_id, location 등) 확인
+
+### AI 감지 인입(시뮬레이션) – CCTV id는 DB의 cctv.id 사용
+```bash
+CCTV_ID=37
+curl -s -X POST "http://localhost:8001/api/ai/detections"   -H "Content-Type: application/json"   -d "{
+    \"cctv_id\": ${CCTV_ID},
+    \"level\": 1,
+    \"event_type\": \"SMOKE\",
+    \"detected_at\": \"2025-12-29T20:55:00\",
+    \"confidence\": 0.88,
+    \"boxes\": [
+      {\"x1\": 50, \"y1\": 40, \"x2\": 300, \"y2\": 220, \"label\": \"SMOKE\", \"score\": 0.88}
+    ]
+  }"
+```
+- 역할: AI 컨테이너 없이도 이벤트 생성/세션 갱신이 되는지 API로 검증(시연용)
+- 참고: `cctv_id=1` 같은 “슬롯 번호”가 아니라, `GET /api/cctv`에서 내려온 DB의 `cctv.id`를 사용해야 함
+
+### WS 브로드캐스트 테스트(시연용)
+```bash
+curl -s -X POST "http://localhost:8001/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{
+    "type": "EVENT_CREATED",
+    "group_no": 1,
+    "slot_no": 1,
+    "cctv_id": 37,
+    "event_id": 44,
+    "level": 1,
+    "event_type": "SMOKE",
+    "status": "NEW"
+  }'
+```
+- 역할: FE(CCTVView)가 `/api/ws/events`로 연결된 상태에서, WS 수신 및 “모달 자동 오픈” 동작을 검증
+
+### backend-dev 로그에서 호출 트래픽 확인
+```bash
+docker compose logs -f --tail 200 backend-dev
+```
+- 역할: streams(200), ai/detections(200), ws/test-broadcast(200) 등의 요청이 실제로 들어오는지 확인
+
 ### (증상 확인) 슬롯 삭제 후 재추가 시 “이미 등록됨” 발생 원인 확인
 ```bash
 docker compose exec -T db mysql -uroot -proot -e "
@@ -171,9 +246,7 @@ LIMIT 5;
 
 ### (정상 동작 확인) 슬롯 재등록(UPSERT)로 device_id/location/status 갱신
 ```bash
-curl -s -X POST "http://localhost:8001/api/cctv" \
-  -H "Content-Type: application/json" \
-  -d '{"group_no":1,"cctv_index":1,"device_id":"test1.mp4","location":"테스트","status":"ONLINE","is_primary":0}'
+curl -s -X POST "http://localhost:8001/api/cctv"   -H "Content-Type: application/json"   -d '{"group_no":1,"cctv_index":1,"device_id":"test1.mp4","location":"테스트","status":"ONLINE","is_primary":0}'
 ```
 - 역할: 동일 슬롯에 대해 POST로 재등록 시, 기존 row를 재사용(UPSERT)하여 device_id/location/status 갱신되는지 확인
 

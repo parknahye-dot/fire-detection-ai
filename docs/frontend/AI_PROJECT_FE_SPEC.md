@@ -74,7 +74,7 @@
 
 ---
 
-## 2025-12-29 (CCTVView: DB 기반 메타/이벤트 표시 + 삭제/재추가 정책 확정)
+## 2025-12-29 (CCTVView: DB 기반 메타/이벤트 표시 + WS 검증 + 오버레이 표시 단순화)
 
 ### 1) CCTVView 파일 위치 확정
 - 실제 사용 파일 경로를 재확인했습니다.
@@ -114,6 +114,15 @@
 - 2025-12-29에 “슬롯 정체성 유지 + CLEAR(UPDATE) + UPSERT 재등록” 정책을 확정함에 따라,
   - 최종 동작은 Backend API 스펙(DELETE 동작이 CLEAR인지, 실제 DELETE인지)에 맞춰 FE는 동일 UI 흐름을 유지합니다.
   - FE는 DB 직접 조작이 아니라, **BE API 응답(ok)과 재조회(loadGroup) 결과**를 기준으로 화면을 동기화합니다.
+
+### 8) backend-dev(8001) 기준으로 WS 수신 검증 완료(AS-IS)
+- backend-dev는 8001에서 기동됩니다.
+- Health는 `/api/health`가 200이며, `/health`는 404로 관측되었습니다.
+- `POST /api/ws/test-broadcast`로 payload 송신 시, FE가 `/api/ws/events`에서 수신하여 모달이 자동 오픈되는 동작을 확인했습니다.
+
+### 9) 오버레이(박스/라벨) 표시 단순화 확정
+- 오버레이는 “박스 + 라벨명(FIRE/SMOKE)”만 표시하고,
+- 정확도(confidence/score)는 표시하지 않는 정책으로 확정했습니다.
 
 ---
 

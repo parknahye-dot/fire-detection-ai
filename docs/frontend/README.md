@@ -32,6 +32,14 @@ npm run dev
 
 ---
 
+## Backend 접속 대상(개발/검증)
+- 기본 원칙: 개발/검증 단계에서는 `backend-dev(8001)`를 사용하고, 검증 완료 후 `backend(8000)`로 이관합니다.
+- FE에서 어느 backend로 붙는지는 `frontend/vite.config.js`의 proxy target로 결정됩니다.
+  - 예: `target: "http://localhost:8001"` → backend-dev
+  - 예: `target: "http://localhost:8000"` → backend
+
+---
+
 ## CCTV 스트림(시연) 구성
 - 그리드 화면: **모자이크 1연결**
   - `/api/streams/{group}/mosaic.mjpg`
@@ -44,6 +52,7 @@ npm run dev
 - Backend는 이벤트 발생 시 WebSocket으로 push 합니다.
   - WS: `/api/ws/events`
 - FE는 WS 메시지를 수신하면 해당 슬롯의 상세 모달을 자동으로 오픈하는 방식으로 시연 동작을 구성합니다.
+- 개발 단계에서는 `POST /api/ws/test-broadcast`를 이용해 WS 수신을 검증할 수 있습니다.
 
 ---
 
@@ -56,6 +65,10 @@ npm run dev
 ### 슬롯 수(현재 FE 기준)
 - 현재 FE 그리드는 **1그룹 = 12칸(4x3)** 을 사용합니다.
 - 스트림/상세 모달도 slot `1..12` 범위를 기준으로 동작합니다.
+
+### 오버레이(박스/라벨) 표시 정책
+- 오버레이는 Backend 스트림 프레임에 그려진 결과를 그대로 보여줍니다.
+- 표시 내용은 “박스 + 라벨명(FIRE/SMOKE)”만 표시하며, 정확도(confidence/score)는 표시하지 않습니다.
 
 ---
 

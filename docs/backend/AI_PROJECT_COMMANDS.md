@@ -950,7 +950,7 @@ python3 - <<'PY'
 import base64, pathlib
 b64 = (
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/"
-    "2wCEAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAQABADASIAAhEBAxEB/8QA"
+    "2wCEAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAQABADASIAAhEBAxEB/8QA"
     "FAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhADEAAAAKAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAQUCq//EABQRAQAAAAAA"
     "AAAAAAAAAAAAAD/2gAIAQMBAT8Bp//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bp//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEABj8Cp//Z"
 )
@@ -1280,6 +1280,87 @@ curl -sS -X POST "http://localhost:8000/api/ws/test-broadcast"   -H "Content-Typ
 ```bash
 curl -sS -X POST "http://localhost:8001/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_CREATED","group_no":1,"slot_no":1,"level":1,"event_type":"SMOKE","status":"ACTIVE"}'; echo
 curl -sS -X POST "http://localhost:8000/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{"type":"EVENT_CREATED","group_no":1,"slot_no":1,"level":1,"event_type":"SMOKE","status":"ACTIVE"}'; echo
+```
+
+---
+
+## 83. CCTV 목록 조회(group_no 기준) 및 id 확인
+### 목적
+- group_no 기준 CCTV 목록이 정상 반환되고, 슬롯(cctv_index)별 id를 확인한다.
+### 결과
+- data.count 및 items[].id 확인.
+
+```bash
+curl -s "http://localhost:8001/api/cctv?group_no=1&limit=50" | head -c 2000
+```
+
+---
+
+## 84. AI Detection 인입 시 cctv_id는 CCTV row id를 사용함을 검증
+### 목적
+- /api/ai/detections에서 cctv_id가 슬롯 번호가 아닌 DB cctv.id임을 확인한다.
+### 결과
+- cctv_id 미존재 시 CCTV_NOT_FOUND, 존재 시 ok:true 반환 확인.
+
+```bash
+CCTV_ID=1
+curl -s -X POST "http://localhost:8001/api/ai/detections"   -H "Content-Type: application/json"   -d "{
+    \"cctv_id\": ${CCTV_ID},
+    \"level\": 1,
+    \"event_type\": \"SMOKE\",
+    \"detected_at\": \"2025-12-29T20:55:00\",
+    \"confidence\": 0.88,
+    \"boxes\": [
+      {\"x1\": 50, \"y1\": 40, \"x2\": 300, \"y2\": 220, \"label\": \"SMOKE\", \"score\": 0.88}
+    ]
+  }"
+```
+
+```bash
+CCTV_ID=37
+curl -s -X POST "http://localhost:8001/api/ai/detections"   -H "Content-Type: application/json"   -d "{
+    \"cctv_id\": ${CCTV_ID},
+    \"level\": 1,
+    \"event_type\": \"SMOKE\",
+    \"detected_at\": \"2025-12-29T20:55:00\",
+    \"confidence\": 0.88,
+    \"boxes\": [
+      {\"x1\": 50, \"y1\": 40, \"x2\": 300, \"y2\": 220, \"label\": \"SMOKE\", \"score\": 0.88}
+    ]
+  }"
+```
+
+---
+
+## 85. WS 테스트 브로드캐스트 API 검증 (backend-dev=8001)
+### 목적
+- WS 이벤트를 수동으로 발생시켜 FE 연동을 검증한다.
+### 결과
+- backend-dev(8001)에서 WS push 정상 동작 확인.
+
+```bash
+curl -s -X POST "http://localhost:8001/api/ws/test-broadcast"   -H "Content-Type: application/json"   -d '{
+    "type": "EVENT_CREATED",
+    "group_no": 1,
+    "slot_no": 1,
+    "cctv_id": 37,
+    "event_id": 44,
+    "level": 1,
+    "event_type": "SMOKE",
+    "status": "NEW"
+  }'
+```
+
+---
+
+## 86. backend-dev 로그에서 스트림/WS/AI 인입 상태 확인
+### 목적
+- backend-dev에 (1) 스트림 호출, (2) WS 테스트 브로드캐스트, (3) AI 인입 로그가 남는지 확인한다.
+### 결과
+- GET /api/streams/* 200, POST /api/ws/test-broadcast 200, POST /api/ai/detections 200 확인.
+
+```bash
+docker compose logs -f --tail 200 backend-dev
 ```
 
 ---

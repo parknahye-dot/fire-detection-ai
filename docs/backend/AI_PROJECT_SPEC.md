@@ -1186,4 +1186,16 @@ fire-project/
 
 ---
 
+## 72. WS 테스트 브로드캐스트 API 제공 및 backend 이관 확정
+
+### 확정 내용
+- FE 연동(WS 수신/모달 오픈) 검증을 위해 WS 이벤트를 수동으로 발생시키는 테스트 API를 제공한다.
+  - `POST /api/ws/test-broadcast`
+- 해당 API는 `backend-dev(8001)`에서 검증 후 `backend(8000)`으로 이관되어 동일하게 동작한다.
+
+### 결과
+- `backend-dev(8001)`와 `backend(8000)`에서 모두 `test-broadcast` 호출 시 WS push가 정상 수신되는 것을 확인했다.
+
+---
+
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.

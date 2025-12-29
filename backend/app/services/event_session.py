@@ -5,7 +5,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Dict, Optional, List
+from typing import Dict, Optional, List, Tuple, Any
 
 from app.db import get_conn
 from app.services.sms import auto_send_sms_level2
@@ -48,6 +48,105 @@ _thread: Optional[threading.Thread] = None
 
 
 # =========================
+# ✅ Overlay box cache (in-memory, stream reads this)
+# =========================
+# key: (group_no, slot_no)
+# value: {"ts": float, "event_id": int, "level": int, "event_type": str, "boxes": List[dict]}
+_BOX_TTL_SEC = float(os.getenv("OVERLAY_BOX_TTL_SEC", "2.0"))  # 너무 길면 잔상, 너무 짧으면 깜빡임
+_BOX_LOCK = threading.Lock()
+_BOX_BY_SLOT: Dict[Tuple[int, int], Dict[str, Any]] = {}
+
+
+def _now_ts() -> float:
+    return time.time()
+
+
+def set_overlay_boxes(
+    *,
+    group_no: int,
+    slot_no: int,
+    event_id: int,
+    level: int,
+    event_type: str,
+    boxes: List[dict],
+) -> None:
+    """
+    스트림 overlay용 최신 박스 상태를 메모리에 저장.
+    - boxes는 AI 인입 payload 기준 (x1,y1,x2,y2,label,score/confidence 등)
+    """
+    if group_no < 1 or group_no > 16:
+        return
+    if slot_no < 1 or slot_no > 12:
+        return
+
+    # boxes를 안전하게 정규화(숫자 변환 실패는 제외)
+    cleaned: List[dict] = []
+    for b in boxes or []:
+        try:
+            x1 = float(b.get("x1"))
+            y1 = float(b.get("y1"))
+            x2 = float(b.get("x2"))
+            y2 = float(b.get("y2"))
+        except Exception:
+            continue
+
+        label = b.get("label") or event_type or ""
+        # score/confidence 둘 다 수용
+        score = b.get("score", None)
+        if score is None:
+            score = b.get("confidence", None)
+
+        cleaned.append(
+            {
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+                "label": str(label)[:20],
+                "score": score,
+            }
+        )
+
+    with _BOX_LOCK:
+        _BOX_BY_SLOT[(group_no, slot_no)] = {
+            "ts": _now_ts(),
+            "event_id": int(event_id),
+            "level": int(level),
+            "event_type": str(event_type or ""),
+            "boxes": cleaned,
+        }
+
+
+def clear_overlay_boxes(*, group_no: int, slot_no: int, event_id: Optional[int] = None) -> None:
+    """
+    세션 종료/해제 시 overlay 잔상 방지.
+    event_id가 주어지면 같은 이벤트일 때만 삭제.
+    """
+    with _BOX_LOCK:
+        key = (group_no, slot_no)
+        cur = _BOX_BY_SLOT.get(key)
+        if not cur:
+            return
+        if event_id is not None and int(cur.get("event_id", -1)) != int(event_id):
+            return
+        _BOX_BY_SLOT.pop(key, None)
+
+
+def get_overlay_boxes(group_no: int, slot_no: int) -> List[dict]:
+    """
+    streams.py가 호출하는 읽기 API.
+    TTL 지난 데이터는 자동으로 빈 박스로 처리.
+    """
+    with _BOX_LOCK:
+        cur = _BOX_BY_SLOT.get((group_no, slot_no))
+        if not cur:
+            return []
+        if (_now_ts() - float(cur.get("ts", 0.0))) > _BOX_TTL_SEC:
+            return []
+        return list(cur.get("boxes") or [])
+
+
+# =========================
 # DB helpers (logs)
 # =========================
 def _insert_action_log(cur, event_id: int, action_type: str, detail: dict) -> None:
@@ -79,7 +178,6 @@ def _summary_event(cur, event_id: int, payload: dict) -> None:
     _insert_action_log(cur, event_id, "SUMMARY", {"source": "session", **payload})
 
     # 2) 파일 저장(클립) placeholder(meta) 1회 저장
-    # - 파일 저장 실패가 세션 처리(RESOLVE/SUMMARY)를 깨면 안 되므로 예외는 삼킴
     try:
         from app.services.storage import save_clip_meta_if_absent
 
@@ -94,7 +192,6 @@ def _summary_event(cur, event_id: int, payload: dict) -> None:
         }
         save_clip_meta_if_absent(event_id, meta)
     except Exception:
-        # 의도: 저장 실패는 운영/시연 안전을 위해 세션 로직에 영향 주지 않음
         pass
 
 
@@ -118,6 +215,7 @@ def upsert_detection(
     - active 없으면: 신규 CREATE
     - Level2 진입 시: auto_send_sms_level2() 1회만 (sms.py 내부 멱등)
     - 세션 last_seen_at 갱신 (hold=EVENT_END_HOLD_SEC로 종료 판단)
+    - ✅ overlay용 boxes는 in-memory cache에 저장 (스트림이 바로 그림)
     """
     if boxes is None:
         boxes = []
@@ -179,13 +277,23 @@ def upsert_detection(
 
                     conn.commit()
 
+                    # ✅ overlay 최신 박스 갱신
+                    set_overlay_boxes(
+                        group_no=group_no,
+                        slot_no=cctv_index,
+                        event_id=active_event_id,
+                        level=level,
+                        event_type=active_type,
+                        boxes=boxes,
+                    )
+
                     # 🔔 WS broadcast (PROMOTED)
                     try:
                         broadcast_event(
                             {
                                 "type": "EVENT_PROMOTED",
                                 "group_no": group_no,
-                                "slot_no": cctv_index,  # FE 슬롯 번호
+                                "slot_no": cctv_index,
                                 "cctv_id": cctv_id,
                                 "event_id": active_event_id,
                                 "from_level": active_level,
@@ -214,8 +322,18 @@ def upsert_detection(
                         "data": {"event_id": active_event_id, "action": "PROMOTED", "level": level, "status": "NEW"},
                     }
 
-                # NOOP
+                # NOOP (레벨 변화 없음)이어도 boxes가 들어오면 overlay 갱신은 해주는 게 자연스럽습니다.
                 conn.commit()
+
+                set_overlay_boxes(
+                    group_no=group_no,
+                    slot_no=cctv_index,
+                    event_id=active_event_id,
+                    level=active_level,
+                    event_type=active_type,
+                    boxes=boxes,
+                )
+
                 with _lock:
                     _sessions[cctv_id] = CctvSession(
                         cctv_id=cctv_id,
@@ -246,7 +364,7 @@ def upsert_detection(
 
             _insert_action_log(cur, event_id, "CREATE", {"source": source, "level": level, "event_type": event_type})
 
-            # 박스 저장(있으면)
+            # 박스 저장(있으면) - DB 저장은 유지(리플레이/로그용)
             for b in boxes:
                 cur.execute(
                     """
@@ -260,7 +378,7 @@ def upsert_detection(
                         int(b.get("x2", 0)),
                         int(b.get("y2", 0)),
                         str(b.get("label", event_type))[:20],
-                        float(b.get("score", 0.0)),
+                        float(b.get("score", b.get("confidence", 0.0))),
                     ),
                 )
 
@@ -281,10 +399,19 @@ def upsert_detection(
                     },
                 )
             except Exception:
-                # 저장 실패가 이벤트 생성 자체를 깨면 안 됨
                 pass
 
             conn.commit()
+
+            # ✅ overlay 최신 박스 갱신
+            set_overlay_boxes(
+                group_no=group_no,
+                slot_no=cctv_index,
+                event_id=event_id,
+                level=level,
+                event_type=event_type,
+                boxes=boxes,
+            )
 
             # 🔔 WS broadcast (CREATED)
             try:
@@ -292,7 +419,7 @@ def upsert_detection(
                     {
                         "type": "EVENT_CREATED",
                         "group_no": group_no,
-                        "slot_no": cctv_index,  # FE 슬롯 번호
+                        "slot_no": cctv_index,
                         "cctv_id": cctv_id,
                         "event_id": event_id,
                         "event_code": event_code,
@@ -356,7 +483,6 @@ def _monitor_loop() -> None:
             for cctv_id, s in list(_sessions.items()):
                 if now - s.last_seen_at >= timedelta(seconds=hold_sec):
                     expired.append(s)
-                    # 세션 제거(중복 종료 방지)
                     _sessions.pop(cctv_id, None)
 
         if not expired:
@@ -386,7 +512,7 @@ def _monitor_loop() -> None:
                     )
                 conn.commit()
 
-                # 🔔 WS broadcast (RESOLVED)
+                # 🔔 WS broadcast (RESOLVED) + ✅ overlay clear
                 for s in expired:
                     try:
                         broadcast_event(
@@ -404,6 +530,9 @@ def _monitor_loop() -> None:
                         )
                     except Exception:
                         pass
+
+                    clear_overlay_boxes(group_no=s.group_no, slot_no=s.cctv_index, event_id=s.active_event_id)
+
         except Exception:
             try:
                 conn.rollback()

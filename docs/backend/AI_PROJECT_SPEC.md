@@ -1199,3 +1199,26 @@ fire-project/
 ---
 
 ※ 본 문서는 계획/추측/TODO를 포함하지 않는다.
+
+
+---
+
+## 2025-12-29 – 시스템 동작 정책/구조 업데이트 (Overlay)
+
+### Overlay 정책 (서버가 그린다)
+- FE는 **박스를 직접 그리지 않습니다.**
+- BE 스트림(`mosaic.mjpg`, `{slot}.mjpg`)에서 프레임 위에 overlay를 그려서 MJPEG로 내려줍니다.
+- overlay 소스는 DB(event_box) 리플레이가 아니라, **세션 서비스(event_session)의 in-memory cache**입니다.
+
+### Overlay cache 유지 정책
+- 목적: "AI가 상시 추론"이 아니어도, 1회 POST로 박스가 즉시 사라지지 않게 유지
+- 저장: `set_overlay_boxes(group_no, slot_no, ...)`
+- 읽기: `get_overlay_boxes(group_no, slot_no)` (streams.py에서 호출)
+- 제거: 세션 종료 시(`HOLD_EXPIRED`) `clear_overlay_boxes()`로 잔상 제거
+- TTL: 안전장치로만 사용(비정상 종료/clear 미호출 대비)
+
+### Stream 제공 방식 (12칸 고정)
+- 그리드: `GET /api/streams/{group_no}/mosaic.mjpg` (4×3 = 12칸)
+- 단일: `GET /api/streams/{group_no}/{slot_no}.mjpg`
+- slot → device_id 매핑은 DB(`cctv.group_no + cctv_index`)에서 조회하며,
+  device_id는 videos 디렉토리의 **파일명**으로 해석합니다.

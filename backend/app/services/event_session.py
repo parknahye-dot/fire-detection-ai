@@ -52,14 +52,47 @@ _thread: Optional[threading.Thread] = None
 # =========================
 # key: (group_no, slot_no)
 # value: {"ts": float, "event_id": int, "level": int, "event_type": str, "boxes": List[dict]}
-_BOX_TTL_SEC = float(os.getenv("OVERLAY_BOX_TTL_SEC", "2.0"))  # 너무 길면 잔상, 너무 짧으면 깜빡임
-_BOX_LOCK = threading.Lock()
-_BOX_BY_SLOT: Dict[Tuple[int, int], Dict[str, Any]] = {}
-
-
+#
+# ✅ 목표:
+# - "AI가 상시 추론 중이 아닐 때"도, 1회 POST로 박스가 바로 사라지지 않게 유지
+# - 이벤트 종료 시(clear_overlay_boxes 호출)에는 잔상 제거
+#
+# ✅ 정책:
+# - TTL 기본값을 "EVENT_END_HOLD_SEC + 여유"로 크게 잡는다.
+# - TTL은 안전장치(비정상 종료/clear 미호출 대비)로만 사용한다.
+#   즉, 정상 경로에서는 clear_overlay_boxes()가 종료 시점에 처리한다.
+#
 def _now_ts() -> float:
     return time.time()
 
+
+# TTL 기본값: EVENT_END_HOLD_SEC(기본 10초) + 5초 여유
+_DEFAULT_TTL_SEC = float(_env_int("EVENT_END_HOLD_SEC", "10") + 5)
+
+# env로 강제 가능. (예: OVERLAY_BOX_TTL_SEC=60)
+# 너무 길게 잡아도 종료 시 clear가 되므로 "정상 종료"에서는 문제 없음.
+_BOX_TTL_SEC = float(os.getenv("OVERLAY_BOX_TTL_SEC", str(_DEFAULT_TTL_SEC)))
+
+_BOX_LOCK = threading.Lock()
+_BOX_BY_SLOT: Dict[Tuple[int, int], Dict[str, Any]] = {}
+
+def get_overlay_entry(group_no: int, slot_no: int) -> Optional[dict]:
+    """
+    실행 중인 서버 프로세스 메모리에 있는 overlay entry 원본을 반환.
+    (docker exec로 새 python 실행하면 이 값은 절대 못 봅니다.)
+    """
+    with _BOX_LOCK:
+        cur = _BOX_BY_SLOT.get((group_no, slot_no))
+        if not cur:
+            return None
+        # TTL 만료면 None 처리(안전장치)
+        try:
+            age = _now_ts() - float(cur.get("ts", 0.0))
+        except Exception:
+            age = 999999.0
+        if _BOX_TTL_SEC > 0 and age > _BOX_TTL_SEC:
+            return None
+        return dict(cur)
 
 def set_overlay_boxes(
     *,
@@ -73,13 +106,13 @@ def set_overlay_boxes(
     """
     스트림 overlay용 최신 박스 상태를 메모리에 저장.
     - boxes는 AI 인입 payload 기준 (x1,y1,x2,y2,label,score/confidence 등)
+    - ✅ AI가 상시 추론이 아니어도 "이벤트가 끝날 때까지" 유지되도록 TTL을 길게 운용.
     """
     if group_no < 1 or group_no > 16:
         return
     if slot_no < 1 or slot_no > 12:
         return
 
-    # boxes를 안전하게 정규화(숫자 변환 실패는 제외)
     cleaned: List[dict] = []
     for b in boxes or []:
         try:
@@ -91,7 +124,6 @@ def set_overlay_boxes(
             continue
 
         label = b.get("label") or event_type or ""
-        # score/confidence 둘 다 수용
         score = b.get("score", None)
         if score is None:
             score = b.get("confidence", None)
@@ -135,14 +167,24 @@ def clear_overlay_boxes(*, group_no: int, slot_no: int, event_id: Optional[int] 
 def get_overlay_boxes(group_no: int, slot_no: int) -> List[dict]:
     """
     streams.py가 호출하는 읽기 API.
-    TTL 지난 데이터는 자동으로 빈 박스로 처리.
+    ✅ TTL은 안전장치로만 사용:
+    - TTL 지난 데이터는 빈 박스로 처리(비정상 종료/clear 미호출 대비)
+    - 정상 흐름에서는 hold 만료 시 clear_overlay_boxes가 호출되어 삭제됨
     """
     with _BOX_LOCK:
         cur = _BOX_BY_SLOT.get((group_no, slot_no))
         if not cur:
             return []
-        if (_now_ts() - float(cur.get("ts", 0.0))) > _BOX_TTL_SEC:
+
+        # TTL 만료(안전장치): 너무 오래된 박스는 제거
+        try:
+            age = _now_ts() - float(cur.get("ts", 0.0))
+        except Exception:
+            age = 999999.0
+
+        if _BOX_TTL_SEC > 0 and age > _BOX_TTL_SEC:
             return []
+
         return list(cur.get("boxes") or [])
 
 

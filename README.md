@@ -97,3 +97,27 @@ docker compose ps
 
 이 README는 **프로젝트 루트(통합 진입점)** 문서입니다.  
 세부 정책과 구현 기준은 각 Backend / Frontend 문서를 기준으로 합니다.
+
+
+---
+
+## 2025-12-29 – 최근 변경 사항 반영 (Backend/Frontend/Docs)
+
+### Backend
+- `POST /api/ai/detections` 인입 → `event_session` 기반 세션 유지 + overlay cache 갱신
+- `GET /api/streams/{group}/mosaic.mjpg` (12칸 1연결) + overlay 렌더링
+- `GET /api/streams/{group}/{slot}.mjpg` (단일 슬롯) + overlay 렌더링
+- `GET /api/debug/overlay/{group}/{slot}` (서버 overlay cache 확인)
+
+### Docs
+- Backend/Frontend 문서에 Overlay/Streams/Debug 관련 내용을 누적 반영
+
+### (참고) 변경된/추가된 주요 경로
+- `backend/app/routers/streams.py`
+- `backend/app/routers/ai_detections.py`
+- `backend/app/services/event_session.py`
+- `backend/app/routers/ws_events.py`
+- `backend/app/services/ws_events.py`
+- `scripts/ai_send_event.py`
+- `docs/backend/*`
+- `docs/frontend/*`

@@ -135,3 +135,17 @@
   - `frontend/src/view/CCTVView.vue`
   - `frontend/src/view/ManageView.vue`
   - `frontend/src/router/index.js`
+
+
+---
+
+## 2025-12-29 – FE ↔ BE 연동 관점 업데이트 (Overlay)
+
+### Overlay는 FE가 아니라 BE가 렌더링
+- FE는 CCTVView에서 MJPEG `<img>`로만 표시합니다.
+- 박스/라벨(FIRE/SMOKE 등)은 BE 스트림에서 프레임에 그린 결과가 내려오므로,
+  FE는 별도 canvas/overlay 로직이 필요 없습니다.
+
+### 스트림 URL 고정(상대 경로 + Vite proxy)
+- 그리드: `/api/streams/{group}/mosaic.mjpg`
+- 상세(슬롯): `/api/streams/{group}/{slot}.mjpg`

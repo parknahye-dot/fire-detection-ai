@@ -316,3 +316,27 @@
 ---
 
 ※ 본 문서는 구현 상세나 코드 예제를 포함하지 않는다.
+
+
+---
+
+## 2025-12-29 – 기능 명세 추가 (Overlay / Streams / Debug)
+
+### Streams (MJPEG)
+- `GET /api/streams/{group_no}/mosaic.mjpg`
+  - 12칸(4×3) 1연결 MJPEG
+  - slot별 overlay 표시(서버 렌더링)
+- `GET /api/streams/{group_no}/{slot_no}.mjpg`
+  - 단일 슬롯 MJPEG
+  - overlay 표시(서버 렌더링)
+
+### AI detections 인입
+- `POST /api/ai/detections`
+  - CCTV 기준 active(`status='NEW'`) 이벤트 1개 유지
+  - NOOP/PROMOTE/CREATED 처리
+  - overlay cache 갱신(set_overlay_boxes)
+
+### Debug (Overlay)
+- `GET /api/debug/overlay/{group_no}/{slot_no}`
+  - 서버 프로세스의 overlay cache entry 확인용
+  - boxes가 실제로 갱신되는지 빠르게 검증 가능

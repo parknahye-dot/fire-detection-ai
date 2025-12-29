@@ -281,3 +281,40 @@ curl -X POST http://localhost:8000/api/ws/test-broadcast   -H "Content-Type: app
 
 본 README는 **Backend 전용 문서**이며,  
 Frontend 연동 세부 사항은 `docs/frontend/*` 문서에서 별도로 관리합니다.
+
+
+---
+
+## 2025-12-29 – Backend 업데이트 (Overlay / Session / Streams)
+
+### 적용된 변경 사항 (검증 완료)
+- **AI 인입 이벤트(POST `/api/ai/detections`)**가 들어오면,
+  - `event` 테이블에 `status='NEW'` 이벤트를 생성/유지합니다.  
+  - 동일 CCTV에 NEW가 이미 있으면 `NOOP` 또는 `PROMOTE`로 처리합니다.
+- **세션 모니터(event_session monitor)**가 `EVENT_END_HOLD_SEC=10` 기준으로 `last_seen_at`을 감시하고,
+  - hold 만료 시 `event.status`를 `RESOLVED`로 변경하고 `SUMMARY` 로그를 남깁니다.
+  - 동시에 overlay 잔상 제거를 위해 `clear_overlay_boxes()`를 호출합니다.
+- **Overlay 박스(in-memory cache)**:
+  - `set_overlay_boxes(group_no, slot_no, ...)`로 (group, slot) 단위 박스를 저장하고,
+  - 스트림 라우터(`streams.py`)가 `get_overlay_boxes(group_no, slot_no)`로 읽어서 **프레임 위에 box + label(FIRE/SMOKE 등)만** 그립니다.
+  - 점수(score/confidence) 표시는 제거되어 label만 노출됩니다.
+- **Grid 스트림(모자이크) 엔드포인트**:
+  - `GET /api/streams/{group_no}/mosaic.mjpg`  
+  - 12칸(4×3)을 1개의 MJPEG로 제공하며, 각 타일에도 overlay가 반영됩니다.
+- **단일 슬롯 스트림 엔드포인트**:
+  - `GET /api/streams/{group_no}/{slot_no}.mjpg`  
+  - 해당 슬롯 프레임에 overlay를 반영하여 MJPEG로 제공합니다.
+- **Debug overlay 조회(서버 프로세스 기준)**:
+  - `GET /api/debug/overlay/{group_no}/{slot_no}`  
+  - 서버가 보유한 overlay cache entry를 그대로 확인할 수 있습니다.
+  - *주의:* 컨테이너에서 `python -c "from ... import get_overlay_boxes"`로 직접 호출하면,
+    서버 프로세스와 메모리가 분리되어 `[]`가 나올 수 있습니다. (정상)
+
+### 검증 로그/증상 (정상 동작으로 확정)
+- `curl --max-time 2`로 MJPEG를 호출하면, 응답은 200이지만 **스트림 특성상** 타임아웃이 함께 출력될 수 있습니다.  
+  (`Operation timed out ... bytes received` + `http=200` 형태)
+- overlay가 실제로 들어오는지는 `GET /api/debug/overlay/1/2`로 확인 가능하며, boxes가 반환됩니다.
+- DB에는 `event_box`가 정상 저장됩니다. (overlay는 DB가 아니라 in-memory cache 기반)
+
+### 추가 확인 사항
+- backend-dev 컨테이너 내부에는 `rg(ripgrep)`가 기본으로 없을 수 있습니다. 검색은 `grep -RIn`을 사용합니다.

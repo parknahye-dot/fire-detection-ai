@@ -1364,3 +1364,78 @@ docker compose logs -f --tail 200 backend-dev
 ```
 
 ---
+
+
+---
+
+## 2025-12-29 – Backend 검증 명령 누적 (Overlay / Session / Streams)
+
+> 아래 명령은 **정상 동작이 확인된 것만** 누적합니다.
+
+### 1) backend-dev 재빌드/기동
+```bash
+cd ~/Projects/fire-project
+docker compose up -d --build backend-dev
+docker compose ps
+docker logs --tail 200 fire-project-backend-dev-1
+```
+
+### 2) API 헬스체크 / CCTV 목록 확인
+```bash
+curl -sS -i http://localhost:8001/api/health | head
+curl -sS -i "http://localhost:8001/api/cctv?group_no=1&limit=200&offset=0" | head
+```
+
+### 3) AI 이벤트(POST /api/ai/detections) 전송 – cctv_id 지정
+```bash
+python3 scripts/ai_send_event.py \
+  --api http://localhost:8001 \
+  --cctv-id 38 \
+  --post-only \
+  --event-type FIRE --level 2 \
+  --box "100,80,300,280,FIRE,0.99"
+```
+
+### 4) 세션 유지 검증 – 2초 간격 6회(총 12초) 전송 후 NEW 유지 확인
+```bash
+for i in 1 2 3 4 5 6; do
+  python3 scripts/ai_send_event.py \
+    --api http://localhost:8001 \
+    --cctv-id 38 \
+    --post-only \
+    --event-type FIRE --level 2 \
+    --box "100,80,300,280,FIRE,0.99"
+  sleep 2
+done
+
+curl -s "http://localhost:8001/api/events/active?cctv_id=38" | python3 -m json.tool
+curl -s "http://localhost:8001/api/groups/1/grid" | python3 -m json.tool | head -n 120
+```
+
+### 5) Overlay cache(서버 프로세스 기준) 확인
+```bash
+curl -sS "http://localhost:8001/api/debug/overlay/1/2" | python3 -m json.tool
+```
+
+### 6) MJPEG 스트림 응답 확인 (스트림 특성상 timeout + http=200 형태 가능)
+```bash
+curl -sS --max-time 2 -o /dev/null -w "slot2 http=%{http_code}\n" "http://localhost:8001/api/streams/1/2.mjpg"
+curl -sS --max-time 2 -o /dev/null -w "mosaic http=%{http_code}\n" "http://localhost:8001/api/streams/1/mosaic.mjpg"
+```
+
+### 7) DB 확인 (event / event_box)
+```bash
+docker compose exec -T db mysql -uroot -proot fire_db -e \
+"SELECT id, cctv_id, status, level, event_type, detected_at, created_at
+ FROM event
+ WHERE cctv_id=38
+ ORDER BY id DESC
+ LIMIT 10;"
+
+docker compose exec -T db mysql -uroot -proot fire_db -e \
+"SELECT event_id, x1,y1,x2,y2,label,score
+ FROM event_box
+ WHERE event_id=54
+ ORDER BY id DESC
+ LIMIT 5;"
+```

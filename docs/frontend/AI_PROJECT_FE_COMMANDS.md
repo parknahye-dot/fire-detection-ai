@@ -289,3 +289,13 @@ SHOW VARIABLES LIKE 'collation%';
 - 역할: 세션/서버 문자셋 상태 확인(출력 문제 원인 파악)
 
 ---
+
+
+---
+
+## 2025-12-29 – FE 연동 검증 관점 (스트림/overlay 확인 포인트)
+
+- FE는 stream URL을 “요청해서 보여주기” 역할로 최소화한다는 원칙을 유지합니다.
+- overlay는 BE에서 렌더링되므로,
+  FE에서 overlay가 보이면 **BE overlay cache → streams.py draw**가 정상 동작 중임을 의미합니다.
+- BE에서 overlay 상태를 확인할 때는 `GET /api/debug/overlay/{group}/{slot}`을 사용합니다.

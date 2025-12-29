@@ -1,203 +1,233 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-AI (YOLO/Ultralytics) inference -> POST /api/ai/detections sender
+scripts/ai_send_event.py
 
-- input: video file (test1.mp4) or webcam/rtsp (ultralytics source)
-- output: POST {BASE}/api/ai/detections with AiDetectionIn schema
-  {
-    "cctv_id": 1,
-    "level": 1|2,
-    "event_type": "FIRE"|"SMOKE",
-    "detected_at": "2025-12-29T09:00:00",
-    "confidence": 0.87,
-    "boxes": [{"x1":..,"y1":..,"x2":..,"y2":..,"label":"FIRE","score":0.87}, ...]
-  }
+✅ 목적
+- (A) post-only 모드: ultralytics 없이도 1회 이벤트 전송 가능 (overlay/WS/이벤트 파이프라인 검증용)
+- (B) yolo 모드: ultralytics 설치되어 있으면 실제 추론 결과 전송 가능
 
-주의:
-- 이 스크립트는 “추론을 자동으로 상시 돌리는 서비스”가 아니라,
-  사용자가 실행해주는 “전송기”입니다.
+✅ 핵심 옵션
+- --post-only           : 추론 없이 1회 POST만 수행 (ultralytics 불필요)
+- --cctv-id <int>       : DB의 cctv.id를 직접 지정 (resolve 단계 스킵)
+- --group-no/--slot-no  : cctv_id를 /api/cctv 조회로 resolve (서버 흔들릴 수 있어 retry 포함)
+
+전송 스키마 (/api/ai/detections):
+{
+  "cctv_id": 38,
+  "level": 2,
+  "event_type": "FIRE",
+  "detected_at": "2025-12-29T09:00:00",
+  "confidence": 0.99,
+  "boxes": [{"x1":100,"y1":80,"x2":300,"y2":280,"label":"FIRE","score":0.99}]
+}
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-from ultralytics import YOLO
 
 
 def iso_now_local_seconds() -> str:
-    # backend가 문자열이면 받으므로, 로컬 시간 ISO 문자열로 고정(초 단위)
     return datetime.now().replace(microsecond=0).isoformat()
 
 
-def normalize_label(name: str) -> str:
-    return name.strip().upper().replace(" ", "_")
-
-
-def pick_event_type_and_level(labels: List[str]) -> Tuple[Optional[str], Optional[int]]:
-    """
-    정책(기본):
-    - FIRE 감지: event_type=FIRE, level=2
-    - SMOKE 감지: event_type=SMOKE, level=1
-    - 둘 다 있으면 FIRE 우선
-    """
-    s = set(labels)
-    if "FIRE" in s:
-        return "FIRE", 2
-    if "SMOKE" in s:
-        return "SMOKE", 1
-    return None, None
-
-
 def build_ai_url(base: str) -> str:
-    """
-    base:
-      - http://localhost:8001
-      - http://localhost:8001/api
-      - http://localhost:8001/api/ai
-      - http://localhost:8001/api/ai/detections
-    모두 허용하고 최종적으로 /api/ai/detections 로 귀결.
-    """
     base = base.rstrip("/")
-
-    # 이미 detections까지 들어오면 그대로 사용
     if base.endswith("/api/ai/detections"):
         return base
-
-    # /api/ai 까지 들어오면 detections만 붙임
     if base.endswith("/api/ai"):
         return base + "/detections"
-
-    # /api 까지 들어오면 /ai/detections 붙임
     if base.endswith("/api"):
         return base + "/ai/detections"
-
-    # 그 외는 base + /api/ai/detections
     return base + "/api/ai/detections"
 
 
-def result_to_boxes(r, allowed: set[str]) -> Tuple[List[Dict[str, Any]], List[str], Optional[float]]:
-    """
-    YOLO 결과에서 boxes 배열을 AiDetectionIn 스키마에 맞게 변환
-    반환:
-      boxes_payload: [{"x1","y1","x2","y2","label","score"}, ...]
-      labels: ["FIRE","SMOKE", ...] (중복 가능)
-      top_conf: 가장 높은 score (없으면 None)
-    """
-    boxes_payload: List[Dict[str, Any]] = []
-    labels: List[str] = []
-    top_conf: Optional[float] = None
+def build_cctv_list_url(base: str) -> str:
+    base = base.rstrip("/")
+    if base.endswith("/api"):
+        return base + "/cctv"
+    if base.endswith("/api/ai") or base.endswith("/api/ai/detections"):
+        # 사용자가 이런 걸 넣는 경우는 거의 없지만 안전 처리
+        # http://host/api/ai -> http://host/api/cctv 로 정정
+        base = base.split("/api")[0]
+        return base + "/api/cctv"
+    return base + "/api/cctv"
 
-    if r.boxes is None or len(r.boxes) == 0:
-        return boxes_payload, labels, top_conf
 
-    # r.names: {cls_id: "fire", ...}
-    names = r.names if hasattr(r, "names") else {}
+def parse_box_arg(s: str) -> dict:
+    # "x1,y1,x2,y2,label,score"
+    parts = [x.strip() for x in s.split(",")]
+    if len(parts) < 6:
+        raise ValueError(f"--box format invalid: {s}")
+    x1, y1, x2, y2 = map(float, parts[:4])
+    label = parts[4]
+    score = float(parts[5])
+    return {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "label": label, "score": score}
 
-    xyxy = r.boxes.xyxy.tolist()
-    conf = r.boxes.conf.tolist()
-    cls = r.boxes.cls.tolist()
 
-    for (x1, y1, x2, y2), c, k in zip(xyxy, conf, cls):
-        label_raw = names.get(int(k), str(int(k)))
-        label = normalize_label(label_raw)
+def request_with_retry(
+    method: str,
+    url: str,
+    *,
+    timeout: float,
+    retries: int = 5,
+    backoff_sec: float = 0.4,
+    **kwargs,
+) -> requests.Response:
+    last_exc: Optional[Exception] = None
+    for i in range(retries):
+        try:
+            return requests.request(method, url, timeout=timeout, **kwargs)
+        except Exception as e:
+            last_exc = e
+            time.sleep(backoff_sec * (2 ** i))
+    raise RuntimeError(f"request failed after retries: {method} {url} exc={last_exc}")
 
-        if label not in allowed:
-            continue
 
-        score = float(c)
-        labels.append(label)
-        if top_conf is None or score > top_conf:
-            top_conf = score
+def resolve_cctv_id_via_api(
+    base_api: str,
+    group_no: int,
+    slot_no: int,
+    *,
+    timeout_sec: float,
+) -> int:
+    url = build_cctv_list_url(base_api)
+    resp = request_with_retry(
+        "GET",
+        url,
+        timeout=timeout_sec,
+        retries=6,
+        backoff_sec=0.3,
+        params={"group_no": group_no, "limit": 200, "offset": 0},
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"GET {url} failed: {resp.status_code} {resp.text}")
 
-        boxes_payload.append(
-            {
-                "x1": int(round(x1)),
-                "y1": int(round(y1)),
-                "x2": int(round(x2)),
-                "y2": int(round(y2)),
-                "label": label,
-                "score": score,
-            }
-        )
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"GET {url} not ok: {data}")
 
-    return boxes_payload, labels, top_conf
+    items = (data.get("data") or {}).get("items") or []
+    for it in items:
+        # backend 응답 필드: group_no, cctv_index, id
+        if int(it.get("group_no", -1)) == int(group_no) and int(it.get("cctv_index", -1)) == int(slot_no):
+            cid = it.get("id")
+            if cid is None:
+                continue
+            return int(cid)
+
+    raise RuntimeError(f"cctv not found for group_no={group_no} slot_no={slot_no} via {url}")
 
 
 def post_detection(
     ai_url: str,
-    cctv_id: int,
-    event_type: str,
-    level: int,
-    detected_at: str,
-    confidence: Optional[float],
-    boxes: List[Dict[str, Any]],
+    payload: Dict[str, Any],
+    *,
     timeout_sec: float,
-    dry_run: bool,
 ) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {
-        "cctv_id": cctv_id,
-        "level": level,
-        "event_type": event_type,
-        "detected_at": detected_at,
-        "boxes": boxes,
-    }
-    if confidence is not None:
-        payload["confidence"] = confidence
-
-    if dry_run:
-        print("[DRY_RUN] POST", ai_url)
-        print(json.dumps(payload, ensure_ascii=False))
-        return {"ok": True, "data": {"dry_run": True}}
-
-    resp = requests.post(ai_url, json=payload, timeout=timeout_sec)
+    resp = request_with_retry(
+        "POST",
+        ai_url,
+        timeout=timeout_sec,
+        retries=4,
+        backoff_sec=0.3,
+        json=payload,
+        headers={"Content-Type": "application/json"},
+    )
     try:
-        data = resp.json()
+        body = resp.json()
     except Exception:
-        data = {"raw": resp.text}
+        body = {"raw": resp.text}
 
     if resp.status_code >= 400:
-        raise RuntimeError(f"POST failed: status={resp.status_code} body={data}")
-
-    return data
+        raise RuntimeError(f"POST failed: status={resp.status_code} body={body}")
+    return body
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--weights", required=True, help="e.g. weights/fire4.pt")
-    p.add_argument("--source", required=True, help="e.g. videos/test1.mp4 (or rtsp/webcam)")
     p.add_argument("--api", default="http://localhost:8001", help="base url (e.g. http://localhost:8001)")
-    p.add_argument("--cctv-id", type=int, default=1, help="backend CCTV id (DB cctv.id)")
-    p.add_argument("--imgsz", type=int, default=640)
-    p.add_argument("--conf", type=float, default=0.25, help="yolo conf threshold")
-    p.add_argument("--every", type=int, default=5, help="process every Nth frame (>=1)")
-    p.add_argument("--min-interval-sec", type=float, default=10.0, help="cooldown between POSTs")
-    p.add_argument("--timeout-sec", type=float, default=5.0)
-    p.add_argument("--dry-run", action="store_true")
-    args = p.parse_args()
+    p.add_argument("--timeout-sec", type=float, default=3.0)
 
-    if args.every < 1:
-        raise ValueError("--every must be >= 1")
+    # CCTV 지정 방식 (둘 중 하나)
+    p.add_argument("--cctv-id", type=int, default=0, help="DB cctv.id (지정하면 resolve 스킵)")
+    p.add_argument("--group-no", type=int, default=0)
+    p.add_argument("--slot-no", type=int, default=0)
+
+    # post-only 모드
+    p.add_argument("--post-only", action="store_true", help="no inference, just send one POST")
+    p.add_argument("--event-type", default="FIRE", help="FIRE or SMOKE")
+    p.add_argument("--level", type=int, default=2, help="1 or 2")
+    p.add_argument("--confidence", type=float, default=0.99)
+    p.add_argument("--box", action="append", default=[], help='e.g. "100,80,300,280,FIRE,0.99" (repeatable)')
+
+    # yolo 모드(선택) - post-only가 아니면 필요
+    p.add_argument("--weights", default="", help="e.g. weights/fire4.pt")
+    p.add_argument("--source", default="", help="e.g. videos/test1.mp4")
+    p.add_argument("--imgsz", type=int, default=640)
+    p.add_argument("--conf", type=float, default=0.25)
+    p.add_argument("--every", type=int, default=5)
+    p.add_argument("--min-interval-sec", type=float, default=10.0)
+
+    args = p.parse_args()
 
     ai_url = build_ai_url(args.api)
 
-    # 허용 라벨: 모델이 fire/smoke 형태일 가능성이 높으니 대문자 기준으로 필터
-    allowed_labels = {"FIRE", "SMOKE"}
+    # cctv_id 결정
+    cctv_id: Optional[int] = None
+    if args.cctv_id and args.cctv_id > 0:
+        cctv_id = int(args.cctv_id)
+    else:
+        if args.group_no <= 0 or args.slot_no <= 0:
+            raise SystemExit("cctv 지정 필요: --cctv-id 또는 (--group-no + --slot-no)")
+        cctv_id = resolve_cctv_id_via_api(args.api, args.group_no, args.slot_no, timeout_sec=args.timeout_sec)
 
-    print("[INFO] weights =", args.weights)
-    print("[INFO] source  =", args.source)
-    print("[INFO] ai_url  =", ai_url)
-    print("[INFO] cctv_id  =", args.cctv_id)
-    print("[INFO] every   =", args.every)
-    print("[INFO] cooldown=", args.min_interval_sec, "sec")
-    print("[INFO] dry_run =", args.dry_run)
+    print("[INFO] ai_url   =", ai_url)
+    print("[INFO] cctv_id  =", cctv_id)
+    if args.group_no and args.slot_no:
+        print("[INFO] group_no =", args.group_no)
+        print("[INFO] slot_no  =", args.slot_no)
+    print("[INFO] post_only=", args.post_only)
+
+    # -------------------------
+    # (A) post-only: 1회 전송
+    # -------------------------
+    if args.post_only:
+        boxes = [parse_box_arg(x) for x in args.box] if args.box else []
+        payload: Dict[str, Any] = {
+            "cctv_id": cctv_id,
+            "level": int(args.level),
+            "event_type": str(args.event_type),
+            "detected_at": iso_now_local_seconds(),
+            "confidence": float(args.confidence),
+            "boxes": boxes,
+        }
+        res = post_detection(ai_url, payload, timeout_sec=args.timeout_sec)
+        print("[SENT] post-only ->", res)
+        return 0
+
+    # -------------------------
+    # (B) yolo mode: 실제 추론
+    # -------------------------
+    if not args.weights or not args.source:
+        raise SystemExit("post-only가 아니면 --weights, --source가 필요합니다.")
+
+    try:
+        from ultralytics import YOLO  # noqa
+    except Exception as e:
+        raise SystemExit(f"ultralytics import 실패: {e}\n=> post-only로 먼저 검증하거나 ultralytics를 설치하세요.")
+
+    if args.every < 1:
+        raise SystemExit("--every must be >= 1")
 
     model = YOLO(args.weights)
 
@@ -205,13 +235,62 @@ def main() -> int:
     frame_i = 0
     sent = 0
 
-    # stream=True => 결과 generator (프레임 단위)
+    allowed_labels = {"FIRE", "SMOKE"}
+
+    def normalize_label(name: str) -> str:
+        return name.strip().upper().replace(" ", "_")
+
+    def pick_event_type_and_level(labels: List[str]) -> Tuple[Optional[str], Optional[int]]:
+        s = set(labels)
+        if "FIRE" in s:
+            return "FIRE", 2
+        if "SMOKE" in s:
+            return "SMOKE", 1
+        return None, None
+
+    def result_to_boxes(r) -> Tuple[List[Dict[str, Any]], List[str], Optional[float]]:
+        boxes_payload: List[Dict[str, Any]] = []
+        labels: List[str] = []
+        top_conf: Optional[float] = None
+
+        if r.boxes is None or len(r.boxes) == 0:
+            return boxes_payload, labels, top_conf
+
+        names = r.names if hasattr(r, "names") else {}
+        xyxy = r.boxes.xyxy.tolist()
+        conf = r.boxes.conf.tolist()
+        cls = r.boxes.cls.tolist()
+
+        for (x1, y1, x2, y2), c, k in zip(xyxy, conf, cls):
+            label_raw = names.get(int(k), str(int(k)))
+            label = normalize_label(label_raw)
+            if label not in allowed_labels:
+                continue
+
+            score = float(c)
+            labels.append(label)
+            if top_conf is None or score > top_conf:
+                top_conf = score
+
+            boxes_payload.append(
+                {
+                    "x1": int(round(x1)),
+                    "y1": int(round(y1)),
+                    "x2": int(round(x2)),
+                    "y2": int(round(y2)),
+                    "label": label,
+                    "score": score,
+                }
+            )
+
+        return boxes_payload, labels, top_conf
+
     for r in model.predict(source=args.source, stream=True, imgsz=args.imgsz, conf=args.conf, verbose=False):
         frame_i += 1
         if (frame_i % args.every) != 0:
             continue
 
-        boxes, labels, top_conf = result_to_boxes(r, allowed=allowed_labels)
+        boxes, labels, top_conf = result_to_boxes(r)
         if not labels:
             continue
 
@@ -221,23 +300,19 @@ def main() -> int:
 
         now = time.time()
         if (now - last_post_ts) < args.min_interval_sec:
-            # 쿨다운 중이면 스킵
             continue
 
-        detected_at = iso_now_local_seconds()
+        payload = {
+            "cctv_id": cctv_id,
+            "level": level,
+            "event_type": event_type,
+            "detected_at": iso_now_local_seconds(),
+            "confidence": top_conf,
+            "boxes": boxes,
+        }
 
         try:
-            res = post_detection(
-                ai_url=ai_url,
-                cctv_id=args.cctv_id,
-                event_type=event_type,
-                level=level,
-                detected_at=detected_at,
-                confidence=top_conf,
-                boxes=boxes,
-                timeout_sec=args.timeout_sec,
-                dry_run=args.dry_run,
-            )
+            res = post_detection(ai_url, payload, timeout_sec=args.timeout_sec)
             last_post_ts = now
             sent += 1
             print(f"[SENT] #{sent} frame={frame_i} type={event_type} level={level} conf={top_conf} -> {res}")

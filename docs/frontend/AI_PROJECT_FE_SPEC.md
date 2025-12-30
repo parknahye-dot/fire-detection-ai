@@ -184,3 +184,58 @@
 - 차트 탭은 기존에 **좌/우 리사이즈**, **하단 템플릿 영역 세로 리사이즈** 같은 UI가 존재했으며,
   디자인/CSS/리사이즈 UX는 기존 코드 수준으로 유지하는 것을 목표로 함.
 - Backend 연동 로직을 추가하더라도, 기존 UI(디자인/리사이즈/레이아웃)는 변경하지 않고 유지하는 방향으로 진행.
+
+
+---
+
+## [2025-12-30] ChartView(차트/이벤트 조회 탭) 완료 상태 반영
+
+### 완료 범위
+- ChartView 레이아웃(좌/우 분할) 및 좌/우 리사이즈 UX 유지
+- 하단 템플릿 영역 세로 리사이즈 UX 유지
+- 이벤트 목록(좌측) → 이벤트 상세/로그(우측) 연동 정상
+- 스냅샷/클립 표시를 단일 미디어 영역(1칸)으로 통합
+  - 클립이 존재하면 `video` 1개로 표시 (poster로 snapshot 사용)
+  - 클립이 없으면 snapshot `img` 1개로 표시
+- Snapshot/Clip이 404 또는 파일 미존재(meta-only)여도 화면이 깨지지 않음
+
+### 미디어 표시 정책(확정)
+- Snapshot: `/api/events/{event_id}/snapshot`
+- Clip: `/api/events/{event_id}/clip`
+- meta-only 이벤트 예: `/data/events/59`에 `snapshot.meta.json`, `clip.meta.json`만 존재(placeholder)
+  - note에 `placeholder_only_until_*_input_is_ready`가 존재할 수 있음
+  - 이 경우 미디어 미표시는 정상 동작
+
+### SMS 템플릿(ChartView 하단 영역)
+- 경고 템플릿: template_no=1 (기본 수동 발송 정책)
+- 화재 템플릿: template_no=2 (기본 자동 발송 정책)
+- ChartView의 “수정/저장” 기능으로 서버(DB)에 반영됩니다.
+- 서버에 해당 template_no 레코드가 존재하지 않는 경우:
+  - ChartView는 로컬 기본값을 보여주며,
+  - “저장” 시 생성(POST) 후 갱신(PATCH) 흐름으로 동작합니다.
+
+### 템플릿 기본 예시(현행 반영)
+- 경고(template_no=1):
+  ```
+  🔥 화재 경고 발생 카메라:
+  {location}
+  [감지 시간]
+  {time}
+  [경고 단계]
+  {severity}
+  확인이 필요합니다.
+  ```
+- 화재(template_no=2):
+  ```
+  🔥 화재 감지
+  {location}
+  {time}
+  {cctv_name}
+  즉시 조치 바랍니다.
+  ```
+
+### 사용 가능한 변수(표시용)
+- `{location}` : 카메라 위치
+- `{time}` : 첫 감지 시간
+- `{severity}` : 경고 단계(경고/화재)
+- `{cctv_name}` : 카메라 이름

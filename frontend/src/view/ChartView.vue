@@ -8,15 +8,15 @@
           <input type="date" v-model="filters.dateStart" class="date-input" />
           <span>~</span>
           <input type="date" v-model="filters.dateEnd" class="date-input" />
-          <button class="btn-filter" @click="applyDateFilter('today')">오늘</button>
-          <button class="btn-filter" @click="applyDateFilter('1day')">1일간</button>
-          <button class="btn-filter" @click="applyDateFilter('24hours')">24시간</button>
+          <button class="btn-filter" @click="applyDateFilter('today'); searchEvents();">오늘</button>
+          <button class="btn-filter" @click="applyDateFilter('1day'); searchEvents();">1일간</button>
+          <button class="btn-filter" @click="applyDateFilter('24hours'); searchEvents();">24시간</button>
         </div>
 
         <div class="filter-group">
           <label>카메라 번호:</label>
           <select v-model="filters.cctvId">
-            <option value="">선택 ▼</option>
+            <option value="">전체</option>
             <option v-for="cam in cameraList" :key="cam.id" :value="String(cam.id)">
               {{ cam.displayName }}
             </option>
@@ -118,26 +118,27 @@
           </div>
         </div>
 
-        <!-- 원본 이미지 영역 유지 + 실제 snapshot 사용 -->
-        <div class="image-area">
-          <img
-            v-if="selectedEventId"
-            :src="snapshotUrl(Number(selectedEventId))"
-            class="detection-image"
-            @error="onDetailSnapshotError"
-          />
-          <div v-else class="no-image">이미지를 불러올 수 없습니다.</div>
-        </div>
-
-        <!-- (추가) 클립 재생: 원본 레이아웃을 해치지 않게 하단에만 붙임 -->
-        <div class="clip-area">
+        <!-- ✅ 단일 미디어 영역(스냅샷 + 클립을 한 칸으로 통합) -->
+        <div class="media-area">
+          <!-- 클립이 있으면: video 1개만 (poster로 스냅샷 사용) -->
           <video
             v-if="clipOk && selectedEventId"
+            class="media-video"
             controls
+            :poster="snapshotUrl(Number(selectedEventId))"
             :src="clipUrl(Number(selectedEventId))"
             @error="onClipError"
           />
-          <div v-else class="clip-empty">클립을 불러올 수 없습니다.</div>
+
+          <!-- 클립이 없으면: 스냅샷 img 1개만 -->
+          <img
+            v-else-if="selectedEventId"
+            :src="snapshotUrl(Number(selectedEventId))"
+            class="media-image"
+            @error="onDetailSnapshotError"
+          />
+
+          <div v-else class="media-empty">미디어를 불러올 수 없습니다.</div>
         </div>
       </div>
 
@@ -182,6 +183,7 @@
             <li><span class="var">{location}</span><span>카메라 위치</span></li>
             <li><span class="var">{time}</span><span>첫 감지 시간</span></li>
             <li><span class="var">{severity}</span><span>경고 단계(경고/화재)</span></li>
+            <li><span class="var">{cctv_name}</span><span>카메라 이름</span></li>
           </ul>
         </div>
       </div>
@@ -244,16 +246,22 @@ const isEditing = ref(false);
 const templatesLocal = {
   warning: {
     title: "[경고] 카메라 감지",
-    body: `{severity} 감지
-위치: {location}
-시간: {time}`,
+    body: `🔥 화재 경고 발생 카메라:
+{location}
+[감지 시간]
+{time}
+[경고 단계]
+{severity}
+확인이 필요합니다.`,
   },
   fire: {
     title: "[화재] 화재 감지",
-    body: `{severity} 감지
-위치: {location}
-시간: {time}`,
-  },
+    body: `🔥 화재 감지
+{location}
+{time}
+{cctv_name}
+즉시 조치 바랍니다.`,
+  }
 };
 
 const editableTemplate = ref({ title: "", body: "" });
@@ -357,7 +365,8 @@ const formatDateTime = (datetime) => {
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
 };
 
-const getLevelText = (level) => (Number(level) === 1 ? "경고" : Number(level) === 2 ? "화재" : "-");
+const getLevelText = (level) =>
+  Number(level) === 1 ? "경고" : Number(level) === 2 ? "화재" : "-";
 
 const camLabel = (cctv) => {
   if (!cctv) return "";
@@ -910,46 +919,27 @@ onMounted(async () => {
   font-size: 12px;
 }
 
-/* 이미지 영역 */
-.image-area {
+/* ✅ 단일 미디어 영역(기존 2칸을 1칸으로 통합) */
+.media-area {
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #000;
   border-radius: 6px;
-  margin-bottom: 10px;
-  min-height: 240px;
+  min-height: 460px; /* 기존 image(240) + clip(220) 합친 느낌 */
+  overflow: hidden;
   position: relative;
 }
 
-.detection-image {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-
-.no-image {
-  color: #666;
-  font-size: 14px;
-}
-
-/* 클립 영역(추가) */
-.clip-area {
-  height: 220px;
-  background: #000;
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.clip-area video {
+.media-video,
+.media-image {
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
-.clip-empty {
+
+.media-empty {
   color: #bbb;
   font-size: 14px;
 }
@@ -1184,5 +1174,24 @@ onMounted(async () => {
 
 .v-resizer:hover::before {
   background: #2563eb;
+}
+
+.filter-group select {
+  height: 34px;
+  padding: 6px 36px 6px 12px;   /* ⬅ 오른쪽 여백은 유지 */
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  min-width: 110px;            /* ⬅ 가로 길이 줄임 */
+  max-width: 120px;
+
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24'%3E%3Cpath fill='%23666' d='M7 10l5 6 5-6z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center; /* ⬅ 화살표 위치 */
+  background-size: 18px;                  /* ⬅ 화살표 크게 */
 }
 </style>

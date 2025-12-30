@@ -328,3 +328,11 @@ Frontend 연동 세부 사항은 `docs/frontend/*` 문서에서 별도로 관리
   - snapshot.meta.json / clip.meta.json 의 `note` 에 placeholder_only 상태가 명시되어 있습니다.
 - 따라서 FE에서 snapshot/clip URL을 호출할 때 404가 날 수 있으므로,
   FE는 "있으면 표시, 없으면 빈 상태" 처리(현재 ChartView 구현 포함)를 유지합니다.
+
+
+---
+
+## [2025-12-30] FE ChartView 연동 상태
+
+- FE ChartView가 BE API와 연동되어 이벤트 목록/상세/로그, 스냅샷/클립 조회, SMS 템플릿 편집(저장 시 DB 반영)까지 검증된 상태입니다.
+- 스냅샷/클립은 이벤트마다 파일 유무가 다를 수 있으며, meta-only 이벤트는 미디어 미표시가 정상입니다.

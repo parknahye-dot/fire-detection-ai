@@ -1255,3 +1255,25 @@ fire-project/
 - 이벤트 파일: `/api/events/{event_id}/snapshot`, `/api/events/{event_id}/clip`
 - 스트림: `/api/streams/{group_no}/mosaic.mjpg`, `/api/streams/{group_no}/{slot_no}.mjpg`
 - WebSocket 테스트: `/api/ws/test-broadcast`
+
+
+---
+
+## [2025-12-30] FE ChartView 연동 검증에 따른 상태 반영
+
+### FE가 사용하는(검증된) 엔드포인트
+- 이벤트 목록: `GET /api/events/?limit&offset&cctv_id&level`
+- 이벤트 상세(+로그): `GET /api/events/{event_id}?log_limit=50`
+- 스냅샷: `GET /api/events/{event_id}/snapshot`
+- 클립: `GET /api/events/{event_id}/clip`
+- CCTV 목록: `GET /api/cctv?limit&offset`
+- SMS 템플릿:
+  - 목록: `GET /api/sms/templates`
+  - 생성: `POST /api/sms/templates`
+  - 수정: `PATCH /api/sms/templates/{template_id}`
+
+### 저장 경로 및 placeholder(meta-only) 이벤트
+- snapshot 경로: `/data/events/{event_id}/snapshot.jpg`
+- clip 경로: `/data/events/{event_id}/clip.mp4`
+- 실제 파일 없이 `snapshot.meta.json`, `clip.meta.json`만 존재하는 이벤트가 존재할 수 있으며,
+  이 경우 FE는 미디어를 표시하지 않고 UI가 깨지지 않도록 처리합니다.

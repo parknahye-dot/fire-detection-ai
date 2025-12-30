@@ -1485,3 +1485,18 @@ docker compose up -d --build backend backend-dev
 docker compose exec -T backend python -c "import inspect; import app.services.sms as s; print(s.__file__); print(inspect.getsource(s.send_sms)[:300])"
 docker compose exec -T backend-dev python -c "import inspect; import app.services.sms as s; print(s.__file__); print(inspect.getsource(s.send_sms)[:300])"
 ```
+
+
+---
+
+## [2025-12-30] FE 프록시(5173) 경유 API 확인(ChartView 검증)
+
+```bash
+# FE dev 서버를 통한 프록시 경유 호출(응답 확인)
+curl -i http://localhost:5173/api/events/?limit=1&offset=0
+curl -i http://localhost:5173/api/sms/templates
+
+# clip 응답 확인(실파일 존재 이벤트 기준)
+curl -i http://localhost:5173/api/events/1/clip | head
+curl -I http://localhost:5173/api/events/1/clip
+```

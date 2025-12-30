@@ -246,3 +246,32 @@ Chart 탭(이벤트 목록/상세/클립/템플릿)은 다음 요구를 동시�
 
 (Chart 탭의 “기존 UI 유지 + API 연결”은 Frontend 단에서 파일 1개 단위로 단계적으로 반영합니다.)
 
+
+
+---
+
+## [2025-12-30] Frontend ChartView 연동/검증 완료 (단계 종료)
+
+### 확정된 사실(검증 근거)
+- Frontend ChartView는 `/api` 상대경로를 사용하며 Vite dev 서버(예: `http://localhost:5173`)에서 BE로 프록시되어 동작합니다.
+- 이벤트 조회 및 상세 조회가 정상 동작합니다.
+- 스냅샷/클립 API가 정상 응답하며, ChartView는 파일 유무에 따라 UI가 깨지지 않도록 처리합니다.
+  - 스냅샷: `/api/events/{event_id}/snapshot`
+  - 클립: `/api/events/{event_id}/clip`
+- `/data/events/{event_id}` 디렉토리에 `*.meta.json`만 존재하고 실제 파일이 없는(meta-only) 이벤트가 존재하며(placeholder), 이 경우 미디어가 표시되지 않는 것이 정상 동작입니다.
+
+### 검증 커맨드(재현)
+```bash
+# 이벤트 조회
+curl -i http://localhost:5173/api/events/?limit=1&offset=0
+
+# SMS 템플릿 조회
+curl -i http://localhost:5173/api/sms/templates
+
+# 클립(실파일 존재 이벤트 기준) 응답 확인
+curl -i http://localhost:5173/api/events/1/clip | head
+curl -I http://localhost:5173/api/events/1/clip
+```
+
+### 다음 작업(분리 진행)
+- CCTVView 실시간 화면에서 이벤트 발생 시 객체 박스(overlay) 표시 및 실시간 UI 반영 단계로 진행합니다.

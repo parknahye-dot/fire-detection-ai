@@ -319,3 +319,23 @@ curl -I http://localhost:8000/api/events/59/clip || true
 ```bash
 curl -s http://localhost:8000/api/sms/templates | head -n 50
 ```
+
+
+---
+
+## [2025-12-30] ChartView 연동 검증 커맨드 (재현 기록)
+
+```bash
+# 이벤트 목록 조회(프록시 경유)
+curl -i http://localhost:5173/api/events/?limit=1&offset=0
+
+# SMS 템플릿 조회(프록시 경유)
+curl -i http://localhost:5173/api/sms/templates
+
+# 클립(실파일 존재 이벤트 기준) 응답 확인
+curl -i http://localhost:5173/api/events/1/clip | head
+curl -I http://localhost:5173/api/events/1/clip
+```
+
+- `curl -i .../clip | head` 실행 시 대용량 mp4 스트림 특성상 `curl: (23) Failure writing output to destination` 메시지는 출력 대상(터미널) 제한으로 인한 것으로, 서버 응답 자체(HTTP 200 OK)와는 무관합니다.
+- `HEAD` 요청이 200 OK이면 FE의 “클립 존재 여부 확인(head)” 로직 기준으로는 클립을 “존재”로 판단합니다.

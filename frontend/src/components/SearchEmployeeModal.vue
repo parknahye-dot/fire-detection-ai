@@ -54,7 +54,6 @@
           삭제
         </button>
 
-        <!-- 🔥 수정은 여기서 끝 -->
         <button class="info-btn-update" @click="onEdit">
           수정
         </button>
@@ -68,7 +67,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, ref, watch, onMounted, onBeforeUnmount } from "vue";
 
 const props = defineProps({
   employees: {
@@ -102,6 +101,22 @@ const handleClose = () => {
 const handleDelete = () => {
   emit("delete");
 };
+
+/* ================= ESC 키 처리 ================= */
+
+const onKeydown = (e) => {
+  if (e.key === "Escape") {
+    handleClose();
+  }
+};
+
+onMounted(() => {
+  window.addEventListener("keydown", onKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeydown);
+});
 
 /* ================= watch ================= */
 
@@ -158,7 +173,7 @@ const onEdit = () => {
   }
 
   emit("edit", checkedEmployees.value[0]);
-  resetState(); // 검색 모달은 여기서 역할 끝
+  resetState();
 };
 </script>
 
@@ -211,9 +226,18 @@ const onEdit = () => {
 .search-controls select {
   width: 120px;
   height: 36px;
-  padding: 0 10px;
+  padding: 0 36px 0 10px;
   border: 1px solid #dcdcdc;
   border-radius: 6px;
+
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+
+  background-image: url("data:image/svg+xml;utf8,<svg fill='%236b7280' height='20' viewBox='0 0 24 24' width='20' xmlns='http://www.w3.org/2000/svg'><path d='M7 10l5 5 5-5z'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 20px;
 }
 
 .search-controls input {
@@ -222,17 +246,6 @@ const onEdit = () => {
   padding: 0 10px;
   border: 1px solid #dcdcdc;
   border-radius: 6px;
-}
-
-.search-btn {
-  height: 36px;
-  padding: 0 25px;
-  background: #6b7280;
-  color: #fff;
-  border-radius: 6px;
-  border: none;
-  cursor: default;
-  opacity: 0.6;
 }
 
 /* ================= SEARCH RESULT LIST ================= */
@@ -294,11 +307,6 @@ const onEdit = () => {
   cursor: pointer;
 }
 
-.info-btn-update:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
 .info-btn-delete {
   background: #ef4444;
   color: #fff;
@@ -319,23 +327,7 @@ const onEdit = () => {
   cursor: pointer;
 }
 
-.search-controls select {
-  width: 120px;
-  height: 36px;
-  padding: 0 36px 0 10px; /* ← 오른쪽 패딩 늘림 */
-  border: 1px solid #dcdcdc;
-  border-radius: 6px;
-
-  appearance: none; /* 기본 화살표 제거 */
-  -webkit-appearance: none;
-  -moz-appearance: none;
-
-  background-image: url("data:image/svg+xml;utf8,<svg fill='%236b7280' height='20' viewBox='0 0 24 24' width='20' xmlns='http://www.w3.org/2000/svg'><path d='M7 10l5 5 5-5z'/></svg>");
-  background-repeat: no-repeat;
-  background-position: right 12px center; /* ← 박스랑 여백 생김 */
-  background-size: 20px;
-}
-
+/* ================= ERROR ================= */
 .action-error {
   margin-top: 8px;
   font-size: 13px;
@@ -343,13 +335,12 @@ const onEdit = () => {
   text-align: right;
 }
 
-/* ================= DISABLED BUTTON UX ================= */
+/* ================= DISABLED ================= */
 button:disabled {
-  opacity: 0.4; /* 색 흐리게 */
-  cursor: not-allowed; /* 클릭 불가 커서 */
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
-/* hover 효과 제거 (disabled인데 색 바뀌는 거 방지) */
 button:disabled:hover {
   background: inherit;
 }

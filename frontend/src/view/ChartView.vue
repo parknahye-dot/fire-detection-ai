@@ -1,6 +1,6 @@
 <template>
   <div class="chart-page">
-    <!-- 상단 필터 영역 -->
+    <!-- 상단 필터 영역 (원본 UI 유지) -->
     <div class="filter-section">
       <div class="filter-row">
         <div class="filter-group">
@@ -8,22 +8,16 @@
           <input type="date" v-model="filters.dateStart" class="date-input" />
           <span>~</span>
           <input type="date" v-model="filters.dateEnd" class="date-input" />
-          <button class="btn-filter" @click="applyDateFilter('today')">
-            오늘
-          </button>
-          <button class="btn-filter" @click="applyDateFilter('1day')">
-            1일간
-          </button>
-          <button class="btn-filter" @click="applyDateFilter('24hours')">
-            24시간
-          </button>
+          <button class="btn-filter" @click="applyDateFilter('today')">오늘</button>
+          <button class="btn-filter" @click="applyDateFilter('1day')">1일간</button>
+          <button class="btn-filter" @click="applyDateFilter('24hours')">24시간</button>
         </div>
 
         <div class="filter-group">
           <label>카메라 번호:</label>
           <select v-model="filters.cctvId">
             <option value="">선택 ▼</option>
-            <option v-for="cam in cameraList" :key="cam.id" :value="cam.id">
+            <option v-for="cam in cameraList" :key="cam.id" :value="String(cam.id)">
               {{ cam.displayName }}
             </option>
           </select>
@@ -53,25 +47,6 @@
 
         <button class="btn-search" @click="searchEvents">검색</button>
       </div>
-
-      <div class="filter-row">
-        <div class="filter-group">
-          <label>상태(Status):</label>
-          <label class="checkbox-label">
-            <input type="checkbox" v-model="filters.statusNew" /> NEW
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" v-model="filters.statusConfirmed" />
-            CONFIRMED
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" v-model="filters.statusFalse" /> FALSE
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" v-model="filters.statusResolved" /> RESOLVED
-          </label>
-        </div>
-      </div>
     </div>
 
     <!-- 메인 컨텐츠 영역 -->
@@ -82,11 +57,10 @@
           <thead>
             <tr>
               <th width="50">체크</th>
-              <th width="180">시간(event_at)</th>
+              <th width="180">시간(detected_at)</th>
               <th width="120">카메라</th>
               <th width="100">유형</th>
               <th width="100">심각도</th>
-              <th width="100">상태</th>
               <th width="100">이미지</th>
             </tr>
           </thead>
@@ -94,17 +68,14 @@
             <tr
               v-for="event in eventList"
               :key="event.id"
-              :class="[
-                'event-row',
-                selectedEvent?.id === event.id && 'selected',
-              ]"
+              :class="['event-row', selectedEventId === String(event.id) && 'selected']"
               @click="selectEvent(event)"
             >
               <td>
                 <input
                   type="radio"
                   name="event-select"
-                  :checked="selectedEvent?.id === event.id"
+                  :checked="selectedEventId === String(event.id)"
                   @click.stop="selectEvent(event)"
                 />
               </td>
@@ -112,228 +83,194 @@
               <td>{{ event.cctvName }}</td>
               <td>{{ event.event_type }}</td>
               <td>{{ getLevelText(event.level) }}</td>
-              <td>{{ event.status }}</td>
               <td>
-                <div class="thumbnail" v-if="event.thumbnailUrl">
-                  <img :src="event.thumbnailUrl" alt="thumbnail" />
+                <div class="thumbnail" v-if="event.id">
+                  <img :src="snapshotUrl(event.id)" alt="thumbnail" @error="onThumbError" />
                 </div>
               </td>
             </tr>
+
             <tr v-if="eventList.length === 0">
-              <td colspan="7" class="empty-row">검색 결과가 없습니다.</td>
+              <td colspan="6" class="empty-row">검색 결과가 없습니다.</td>
             </tr>
           </tbody>
         </table>
       </div>
+
       <div class="resizer" @mousedown="startResize"></div>
 
       <!-- 오른쪽: 상세 정보 -->
-      <div
-        class="detail-section"
-        v-if="selectedEvent"
-        :style="{ width: rightWidth + 'px' }"
-      >
+      <div class="detail-section" v-if="selectedDetail" :style="{ width: rightWidth + 'px' }">
         <div class="detail-header">
           <div class="detail-info">
-            <p><strong>이벤트 ID:</strong> {{ selectedEvent.event_code }}</p>
+            <p><strong>이벤트 ID:</strong> EVT-{{ pad3(selectedDetail.event?.id) }}</p>
+            <p><strong>시간:</strong> {{ formatDateTime(selectedDetail.event?.detected_at) }}</p>
+            <p><strong>카메라:</strong> {{ camLabel(selectedDetail.cctv) }}</p>
             <p>
-              <strong>시간:</strong>
-              {{ formatDateTime(selectedEvent.detected_at) }}
-            </p>
-            <p><strong>카메라:</strong> {{ selectedEvent.cctvName }}</p>
-            <p>
-              <strong>유형:</strong> {{ selectedEvent.event_type }} |
-              <strong>심각도:</strong> {{ getLevelText(selectedEvent.level) }}
+              <strong>유형:</strong> {{ selectedDetail.event?.event_type }} |
+              <strong>심각도:</strong> {{ getLevelText(selectedDetail.event?.level) }}
             </p>
           </div>
 
           <div class="action-log">
-            <div v-if="eventLogs.length === 0" class="log-empty">
-              로그가 없습니다.
-            </div>
-            <p v-for="log in eventLogs" :key="log.id">
-              {{ formatDateTime(log.created_at) }} {{ log.action_type }}
-              {{ log.detail || "" }}
-            </p>
+            <div v-if="logLines.length === 0" class="log-empty">로그가 없습니다.</div>
+            <p v-for="(line, idx) in logLines" :key="idx">{{ line }}</p>
           </div>
         </div>
 
+        <!-- 원본 이미지 영역 유지 + 실제 snapshot 사용 -->
         <div class="image-area">
           <img
-            v-if="eventImages.boxedImage"
-            :src="eventImages.boxedImage"
+            v-if="selectedEventId"
+            :src="snapshotUrl(Number(selectedEventId))"
             class="detection-image"
+            @error="onDetailSnapshotError"
           />
           <div v-else class="no-image">이미지를 불러올 수 없습니다.</div>
         </div>
+
+        <!-- (추가) 클립 재생: 원본 레이아웃을 해치지 않게 하단에만 붙임 -->
+        <div class="clip-area">
+          <video
+            v-if="clipOk && selectedEventId"
+            controls
+            :src="clipUrl(Number(selectedEventId))"
+            @error="onClipError"
+          />
+          <div v-else class="clip-empty">클립을 불러올 수 없습니다.</div>
+        </div>
       </div>
 
-      <div
-        class="detail-section detail-empty"
-        v-else
-        :style="{ width: rightWidth + 'px' }"
-      >
+      <div class="detail-section detail-empty" v-else :style="{ width: rightWidth + 'px' }">
         <div class="empty-message">이벤트를 선택해주세요</div>
       </div>
     </div>
 
-    <!-- 하단 템플릿 영역 -->
-    <div class="template-section">
+    <!-- 세로 리사이저(원본 유지) -->
+    <div class="v-resizer" @mousedown="startVerticalResize"></div>
+
+    <!-- 하단 템플릿 영역(원본 UI 유지) -->
+    <div class="template-section" :style="{ height: templateHeight + 'px' }">
       <div class="template-header">
         <div class="tabs">
-          <button
-            :class="{ active: activeTab === 'warning' }"
-            @click="activeTab = 'warning'"
-          >
+          <button :class="{ active: activeTab === 'warning' }" @click="activeTab = 'warning'">
             경고 템플릿
           </button>
-          <button
-            :class="{ active: activeTab === 'fire' }"
-            @click="activeTab = 'fire'"
-          >
+          <button :class="{ active: activeTab === 'fire' }" @click="activeTab = 'fire'">
             화재 템플릿
           </button>
         </div>
 
         <div class="action-buttons">
           <button class="btn-approve" @click="startEdit">수정</button>
-          <button class="btn-false" @click="saveEdit">저장</button>
+          <button class="btn-false" :disabled="!isEditing" @click="saveEdit">저장</button>
         </div>
       </div>
 
       <div class="template-area">
         <div class="template-main">
           <label>제목</label>
-          <input
-            v-model="editableTemplate.title"
-            :disabled="!isEditing"
-            :class="{ editing: isEditing }"
-          />
+          <input v-model="editableTemplate.title" :disabled="!isEditing" />
 
           <label>본문</label>
-          <textarea
-            v-model="editableTemplate.body"
-            :disabled="!isEditing"
-            :class="{ editing: isEditing }"
-          ></textarea>
+          <textarea v-model="editableTemplate.body" :disabled="!isEditing"></textarea>
         </div>
 
         <div class="template-vars card">
           <h4>사용 가능한 변수</h4>
           <ul>
-            <li>
-              <span class="var">{cctv_name}</span><span>카메라 이름</span>
-            </li>
             <li><span class="var">{location}</span><span>카메라 위치</span></li>
-            <li><span class="var">{time}</span><span>감지 시간</span></li>
-            <li><span class="var">{severity}</span><span>경고 단계</span></li>
+            <li><span class="var">{time}</span><span>첫 감지 시간</span></li>
+            <li><span class="var">{severity}</span><span>경고 단계(경고/화재)</span></li>
           </ul>
         </div>
       </div>
     </div>
-      <AlertModal
-        v-if="showAlert"
-        :message="alertMessage"
-        @close="showAlert = false"
-      />
-    </div>
+
+    <AlertModal v-if="showAlert" :message="alertMessage" @close="showAlert = false" />
+  </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted } from "vue";
 import AlertModal from "@/components/AlertModal.vue";
 
+/**
+ * ✅ 실제 BE 기준(상대경로 /api)
+ * - events:
+ *   - GET /api/events/?limit&offset&cctv_id&level
+ *   - GET /api/events/{event_id}?log_limit=50
+ *   - GET /api/events/{event_id}/snapshot
+ *   - GET /api/events/{event_id}/clip
+ * - cctv:
+ *   - GET /api/cctv?limit&offset
+ * - sms templates:
+ *   - GET/POST /api/sms/templates
+ *   - PATCH /api/sms/templates/{template_id}
+ *   - template_no: 1=경고, 2=화재
+ */
+
 const showAlert = ref(false);
 const alertMessage = ref("");
 
-// API 기본 URL
-const API_BASE_URL = "http://localhost:3000/api";
-
-// 필터 상태
+// ===== 필터(원본 구조 유지) =====
 const filters = ref({
   dateStart: "",
   dateEnd: "",
   cctvId: "",
-  typeFire: false,
-  typeSmoke: false,
-  level1: false,
-  level2: false,
-  statusNew: false,
-  statusConfirmed: false,
-  statusFalse: false,
-  statusResolved: false,
+  typeFire: true,
+  typeSmoke: true,
+  level1: true,
+  level2: true,
 });
 
-// 카메라 목록
+// 카메라 목록(표시용)
 const cameraList = ref([]);
 
-// 이벤트 목록
+// 이벤트 목록(좌측 표)
 const eventList = ref([]);
 
 // 선택된 이벤트
-const selectedEvent = ref(null);
+const selectedEventId = ref(""); // string
+const selectedDetail = ref(null); // {cctv,event,action_logs}
 
-// 이벤트 로그
-const eventLogs = ref([]);
+// 클립 존재 여부
+const clipOk = ref(false);
 
-// 이벤트 이미지
-const eventImages = ref({
-  rawImage: null,
-  boxedImage: null,
-});
+// ===== 템플릿(원본 UI 유지: title/body) =====
+const activeTab = ref("warning"); // warning | fire
+const isEditing = ref(false);
 
-// 템플릿 탭 상태
-const activeTab = ref("warning");
-
-// 템플릿 데이터
-const templates = {
+const templatesLocal = {
   warning: {
     title: "[경고] 카메라 감지",
-    body: `🔥 화재 경고 발생 카메라:
-{location}
-[감지 시간]
-{time}
-[경고 단계]
-{severity}
-관리자 확인이 필요합니다.`,
+    body: `{severity} 감지
+위치: {location}
+시간: {time}`,
   },
   fire: {
-    title: "[화재] 긴급 알림",
-    body: `🔥 화재 감지
-{location}
-{time}
-{confidence}
-즉시 조치 바랍니다.`,
+    title: "[화재] 화재 감지",
+    body: `{severity} 감지
+위치: {location}
+시간: {time}`,
   },
 };
 
-// 현재 선택된 탭의 원본 템플릿
-const template = computed(() => templates[activeTab.value]);
+const editableTemplate = ref({ title: "", body: "" });
 
-// 수정 모드 여부
-const isEditing = ref(false);
+const currentTemplate = computed(() => templatesLocal[activeTab.value]);
 
-// 수정용 템플릿
-const editableTemplate = ref({
-  title: "",
-  body: "",
-});
-
-// 탭 변경 시 수정용 템플릿 갱신
 watch(
-  template,
-  (newTemplate) => {
-    editableTemplate.value = {
-      title: newTemplate.title,
-      body: newTemplate.body,
-    };
+  currentTemplate,
+  (t) => {
+    editableTemplate.value = { title: t.title, body: t.body };
   },
   { immediate: true }
 );
 
+// ===== 리사이즈(원본 유지) =====
 const leftWidth = ref(900);
 const rightWidth = ref(500);
-
 let isResizing = false;
 
 const startResize = (e) => {
@@ -349,12 +286,10 @@ const startResize = (e) => {
 
   const onMouseMove = (ev) => {
     if (!isResizing) return;
-
     const dx = ev.clientX - startX;
     const newLeft = startLeft + dx;
     const newRight = startRight - dx;
 
-    // 최소폭 제한(원하는대로 조절 가능)
     if (newLeft < 420) return;
     if (newRight < 360) return;
 
@@ -366,7 +301,6 @@ const startResize = (e) => {
     isResizing = false;
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
-
     window.removeEventListener("mousemove", onMouseMove);
     window.removeEventListener("mouseup", onMouseUp);
   };
@@ -375,226 +309,222 @@ const startResize = (e) => {
   window.addEventListener("mouseup", onMouseUp);
 };
 
-// === 유틸리티 함수 ===
+const templateHeight = ref(260);
 
-// 날짜 포맷팅
+const startVerticalResize = (e) => {
+  e.preventDefault();
+
+  const startY = e.clientY;
+  const startHeight = templateHeight.value;
+
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+
+  const onMouseMove = (ev) => {
+    const dy = startY - ev.clientY;
+    const newHeight = startHeight + dy;
+    if (newHeight < 180) return;
+    if (newHeight > window.innerHeight * 0.6) return;
+    templateHeight.value = newHeight;
+  };
+
+  const onMouseUp = () => {
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    window.removeEventListener("mousemove", onMouseMove);
+    window.removeEventListener("mouseup", onMouseUp);
+  };
+
+  window.addEventListener("mousemove", onMouseMove);
+  window.addEventListener("mouseup", onMouseUp);
+};
+
+// ===== 유틸 =====
+const pad3 = (n) => String(n ?? "").padStart(3, "0");
+
 const formatDateTime = (datetime) => {
   if (!datetime) return "-";
-  const date = new Date(datetime);
-  return date
-    .toLocaleString("ko-KR", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    })
-    .replace(/\. /g, "-")
-    .replace(".", "");
+  const iso = String(datetime).replace(" ", "T");
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(datetime);
+
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
 };
 
-// 심각도 텍스트
-const getLevelText = (level) => {
-  return level === 1 ? "경고" : level === 2 ? "화재" : "-";
+const getLevelText = (level) => (Number(level) === 1 ? "경고" : Number(level) === 2 ? "화재" : "-");
+
+const camLabel = (cctv) => {
+  if (!cctv) return "";
+  if (cctv.location && String(cctv.location).trim()) return String(cctv.location);
+  const g = cctv.group_no ?? "?";
+  const idx = cctv.cctv_index ?? "?";
+  return `CAM ${g}-${idx}`;
 };
 
-// 쿼리스트링 생성
-const buildQueryString = () => {
-  const params = new URLSearchParams();
+const snapshotUrl = (eventId) => `/api/events/${eventId}/snapshot`;
+const clipUrl = (eventId) => `/api/events/${eventId}/clip`;
 
-  if (filters.value.dateStart)
-    params.append("dateStart", filters.value.dateStart);
-  if (filters.value.dateEnd) params.append("dateEnd", filters.value.dateEnd);
-  if (filters.value.cctvId) params.append("cctvId", filters.value.cctvId);
+async function apiGet(url) {
+  const res = await fetch(url);
+  const j = await res.json().catch(() => null);
+  if (!res.ok) {
+    const msg = j?.error?.message || j?.detail || `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return j;
+}
 
-  const types = [];
-  if (filters.value.typeFire) types.push("FIRE");
-  if (filters.value.typeSmoke) types.push("SMOKE");
-  if (types.length > 0) params.append("eventType", types.join(","));
+async function headOk(url) {
+  try {
+    const res = await fetch(url, { method: "HEAD" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
-  const levels = [];
-  if (filters.value.level1) levels.push("1");
-  if (filters.value.level2) levels.push("2");
-  if (levels.length > 0) params.append("level", levels.join(","));
-
-  const statuses = [];
-  if (filters.value.statusNew) statuses.push("NEW");
-  if (filters.value.statusConfirmed) statuses.push("CONFIRMED");
-  if (filters.value.statusFalse) statuses.push("FALSE");
-  if (filters.value.statusResolved) statuses.push("RESOLVED");
-  if (statuses.length > 0) params.append("status", statuses.join(","));
-
-  return params.toString();
-};
-
-/* =================================================
-   ✅ 추가: 프론트(더미) 검색 필터 함수
-================================================= */
-const applyFilters = (list) => {
+// ===== 데이터 로드 =====
+const applyFilters = (items) => {
   const f = filters.value;
 
-  return list.filter((e) => {
-    // 날짜 필터 (detect_at 기준)
-    if (f.dateStart || f.dateEnd) {
-      const d = new Date(e.detected_at);
-      if (f.dateStart && d < new Date(f.dateStart)) return false;
+  // 기간
+  const start = f.dateStart ? new Date(`${f.dateStart}T00:00:00`) : null;
+  const end = f.dateEnd ? new Date(`${f.dateEnd}T23:59:59`) : null;
 
-      if (f.dateEnd) {
-        const end = new Date(f.dateEnd);
-        end.setHours(23, 59, 59, 999);
-        if (d > end) return false;
-      }
+  // 타입
+  const types = [];
+  if (f.typeFire) types.push("FIRE");
+  if (f.typeSmoke) types.push("SMOKE");
+
+  // 레벨
+  const levels = [];
+  if (f.level1) levels.push(1);
+  if (f.level2) levels.push(2);
+
+  return (items || []).filter((e) => {
+    // 날짜
+    if (start || end) {
+      const iso = String(e.detected_at || "").replace(" ", "T");
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return false;
+      if (start && d < start) return false;
+      if (end && d > end) return false;
     }
 
     // CCTV
-    if (f.cctvId && e.cctv_id !== Number(f.cctvId)) return false;
+    if (f.cctvId && String(e.cctv_id) !== String(f.cctvId)) return false;
 
-    // 이벤트 타입
-    const types = [];
-    if (f.typeFire) types.push("FIRE");
-    if (f.typeSmoke) types.push("SMOKE");
-    if (types.length && !types.includes(e.event_type)) return false;
+    // 타입
+    if (types.length && !types.includes(String(e.event_type))) return false;
 
-    // 심각도
-    const levels = [];
-    if (f.level1) levels.push(1);
-    if (f.level2) levels.push(2);
-    if (levels.length && !levels.includes(e.level)) return false;
-
-    // 상태
-    const statuses = [];
-    if (f.statusNew) statuses.push("NEW");
-    if (f.statusConfirmed) statuses.push("CONFIRMED");
-    if (f.statusFalse) statuses.push("FALSE");
-    if (f.statusResolved) statuses.push("RESOLVED");
-    if (statuses.length && !statuses.includes(e.status)) return false;
+    // 레벨
+    if (levels.length && !levels.includes(Number(e.level))) return false;
 
     return true;
   });
 };
 
-// === API 연동 함수 ===
-
-// 카메라 목록 조회
 const fetchCameraList = async () => {
   try {
-    // TODO: DB 연동 - GET /api/cctv
-    const response = await fetch(`${API_BASE_URL}/cctv`);
-    const data = await response.json();
-
-    // CCTV 테이블에서 group_no와 cctv_index로 표시용 이름 생성
-    cameraList.value = data.map((cam) => ({
+    const j = await apiGet("/api/cctv?limit=200&offset=0");
+    const items = j?.data?.items ?? [];
+    cameraList.value = (items || []).map((cam) => ({
       id: cam.id,
-      displayName: `CAM ${cam.group_no}-${cam.cctv_index}`,
-      location: cam.location,
+      displayName: cam.location
+        ? `${cam.location} (id=${cam.id})`
+        : `CAM ${cam.group_no}-${cam.cctv_index} (id=${cam.id})`,
     }));
-  } catch (error) {
-    console.error("Failed to fetch camera list:", error);
-    // 더미 데이터
-    cameraList.value = [
-      { id: 1, displayName: "CAM 1-15", location: "1층 로비" },
-      { id: 2, displayName: "CAM 4-9", location: "4층 복도" },
-      { id: 3, displayName: "CAM 9-3", location: "9층 창고" },
-    ];
+  } catch {
+    cameraList.value = [];
   }
 };
 
-// 이벤트 목록 조회
 const fetchEvents = async () => {
+  // 서버 필터: cctv_id, level(단일)만 가능하므로,
+  // 나머지(기간/복수 레벨/타입)는 FE에서 applyFilters 처리
+  const qs = new URLSearchParams();
+  qs.set("limit", "200");
+  qs.set("offset", "0");
+  if (filters.value.cctvId) qs.set("cctv_id", String(filters.value.cctvId));
+
+  // 레벨이 하나만 체크된 경우만 서버로
+  const lvChecked = [filters.value.level1, filters.value.level2].filter(Boolean).length;
+  if (lvChecked === 1) {
+    if (filters.value.level1) qs.set("level", "1");
+    if (filters.value.level2) qs.set("level", "2");
+  }
+
+  const j = await apiGet(`/api/events/?${qs.toString()}`);
+  const rows = j?.data?.items ?? []; // [{cctv,event}]
+  const flat = (rows || []).map((r) => {
+    const ev = r?.event || {};
+    const cctv = r?.cctv || {};
+    return {
+      id: ev.id,
+      detected_at: ev.detected_at,
+      cctv_id: ev.cctv_id,
+      cctvName: camLabel(cctv),
+      event_type: ev.event_type,
+      level: ev.level,
+    };
+  });
+
+  eventList.value = applyFilters(flat);
+};
+
+const selectEvent = async (event) => {
+  selectedEventId.value = String(event.id);
+  selectedDetail.value = null;
+  clipOk.value = false;
+
   try {
-    // TODO: DB 연동 - GET /api/events?filters=...
-    const queryString = buildQueryString();
-    const response = await fetch(`${API_BASE_URL}/events?${queryString}`);
-    const data = await response.json();
-
-    // event 테이블과 cctv 테이블 JOIN하여 카메라 정보 포함
-    eventList.value = data.map((event) => ({
-      id: event.id,
-      event_code: event.event_code,
-      detected_at: event.detected_at,
-      cctv_id: event.cctv_id,
-      cctvName: event.cctv_name, // JOIN으로 가져온 카메라 이름
-      event_type: event.event_type,
-      level: event.level,
-      status: event.status,
-      confidence: event.confidence,
-      thumbnailUrl: event.thumbnail_url, // 썸네일 이미지 URL
-    }));
-  } catch (error) {
-    console.error("Failed to fetch events:", error);
-
-    // ✅ 더미 데이터 (여러 개) + 필터 적용
-    const dummy = [
-      { id: 1, event_code: "EVT-001", detected_at: "2025-12-10T11:21:35", cctv_id: 1, cctvName: "CAM 1-15", event_type: "FIRE", level: 2, status: "NEW", confidence: 0.95, thumbnailUrl: null },
-      { id: 2, event_code: "EVT-002", detected_at: "2025-12-10T09:10:20", cctv_id: 2, cctvName: "CAM 4-9", event_type: "SMOKE", level: 1, status: "CONFIRMED", confidence: 0.88, thumbnailUrl: null },
-      { id: 3, event_code: "EVT-003", detected_at: "2025-12-09T17:55:00", cctv_id: 3, cctvName: "CAM 9-3", event_type: "FIRE", level: 2, status: "FALSE", confidence: 0.91, thumbnailUrl: null },
-      { id: 4, event_code: "EVT-004", detected_at: "2025-12-09T08:15:10", cctv_id: 1, cctvName: "CAM 1-15", event_type: "SMOKE", level: 1, status: "RESOLVED", confidence: 0.73, thumbnailUrl: null },
-      { id: 5, event_code: "EVT-005", detected_at: "2025-12-08T23:40:12", cctv_id: 2, cctvName: "CAM 4-9", event_type: "FIRE", level: 2, status: "NEW", confidence: 0.97, thumbnailUrl: null },
-      { id: 6, event_code: "EVT-006", detected_at: "2025-12-08T06:02:01", cctv_id: 3, cctvName: "CAM 9-3", event_type: "SMOKE", level: 1, status: "NEW", confidence: 0.81, thumbnailUrl: null },
-      { id: 7, event_code: "EVT-007", detected_at: "2025-12-07T14:30:45", cctv_id: 1, cctvName: "CAM 1-15", event_type: "FIRE", level: 2, status: "CONFIRMED", confidence: 0.90, thumbnailUrl: null },
-      { id: 8, event_code: "EVT-008", detected_at: "2025-12-07T11:11:11", cctv_id: 2, cctvName: "CAM 4-9", event_type: "SMOKE", level: 1, status: "FALSE", confidence: 0.60, thumbnailUrl: null },
-      { id: 9, event_code: "EVT-009", detected_at: "2025-12-06T22:59:59", cctv_id: 3, cctvName: "CAM 9-3", event_type: "FIRE", level: 2, status: "RESOLVED", confidence: 0.85, thumbnailUrl: null },
-      { id: 10, event_code: "EVT-010", detected_at: "2025-12-06T10:05:00", cctv_id: 1, cctvName: "CAM 1-15", event_type: "SMOKE", level: 1, status: "CONFIRMED", confidence: 0.79, thumbnailUrl: null },
-    ];
-
-    eventList.value = applyFilters(dummy);
+    const j = await apiGet(`/api/events/${event.id}?log_limit=50`);
+    const item = j?.data?.item ?? null;
+    selectedDetail.value = item;
+    clipOk.value = await headOk(`/api/events/${event.id}/clip`);
+  } catch (e) {
+    alertMessage.value = `상세 조회 실패: ${e.message}`;
+    showAlert.value = true;
   }
 };
 
-// 이벤트 상세 정보 조회 (로그 + 이미지)
-const fetchEventDetails = async (eventId) => {
+// 로그 라인 변환
+const logLines = computed(() => {
+  const item = selectedDetail.value;
+  if (!item || !Array.isArray(item.action_logs)) return [];
+  return item.action_logs.map((l) => {
+    const t = l?.created_at ? formatDateTime(l.created_at) : "";
+    const type = l?.action_type ?? "";
+    const by = l?.action_by ?? "";
+    const detail = l?.detail ?? "";
+    const byPart = by ? ` by=${by}` : "";
+    const detailPart = detail ? ` | ${detail}` : "";
+    return `${t} ${type}${byPart}${detailPart}`.trim();
+  });
+});
+
+// 썸네일 에러 처리(원본 요구: 없으면 빈칸)
+const onThumbError = (ev) => {
   try {
-    // TODO: DB 연동 - GET /api/events/:id/logs
-    const logsResponse = await fetch(`${API_BASE_URL}/events/${eventId}/logs`);
-    const logsData = await logsResponse.json();
-    eventLogs.value = logsData;
-
-    // TODO: DB 연동 - GET /api/events/:id/images
-    const imagesResponse = await fetch(
-      `${API_BASE_URL}/events/${eventId}/images`
-    );
-    const imagesData = await imagesResponse.json();
-
-    eventImages.value = {
-      rawImage:
-        imagesData.find((img) => img.image_type === "RAW")?.image_url || null,
-      boxedImage:
-        imagesData.find((img) => img.image_type === "BOXED")?.image_url || null,
-    };
-  } catch (error) {
-    console.error("Failed to fetch event details:", error);
-    // 더미 데이터
-    eventLogs.value = [
-      {
-        id: 1,
-        created_at: "2025-12-10T11:21:35",
-        action_type: "CREATE",
-        detail: "최초 감지",
-      },
-      {
-        id: 2,
-        created_at: "2025-12-10T11:21:40",
-        action_type: "SEND",
-        detail: "카카오톡 발송",
-      },
-      {
-        id: 3,
-        created_at: "2025-12-10T11:21:50",
-        action_type: "UPDATE_STATUS",
-        detail: "담당자 확인",
-      },
-    ];
-    eventImages.value = {
-      rawImage: null,
-      boxedImage:
-        'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="600" height="400"%3E%3Crect width="600" height="400" fill="%23000"/%3E%3Crect x="200" y="100" width="200" height="200" fill="none" stroke="red" stroke-width="3"/%3E%3Ctext x="210" y="90" fill="red" font-size="14"%3EFIRE%3C/text%3E%3C/svg%3E',
-    };
-  }
+    ev.target.style.display = "none";
+  } catch {}
+};
+const onDetailSnapshotError = (ev) => {
+  try {
+    ev.target.style.display = "none";
+  } catch {}
+};
+const onClipError = () => {
+  clipOk.value = false;
 };
 
-// 날짜 필터 적용
+// 날짜 필터
 const applyDateFilter = (type) => {
   const today = new Date();
   const formatDate = (date) => {
@@ -618,90 +548,124 @@ const applyDateFilter = (type) => {
   }
 };
 
-// 검색 실행
-const searchEvents = () => {
-  selectedEvent.value = null;
-  eventLogs.value = [];
-  eventImages.value = { rawImage: null, boxedImage: null };
-  fetchEvents();
+// 검색
+const searchEvents = async () => {
+  selectedEventId.value = "";
+  selectedDetail.value = null;
+  clipOk.value = false;
+  await fetchEvents();
 };
 
-// 수정 버튼
+// 템플릿 수정/저장(원본 UI 유지 + BE 반영)
 const startEdit = () => {
   isEditing.value = true;
 };
 
-// 저장 버튼
-const saveEdit = () => {
-  templates[activeTab.value] = {
-    title: editableTemplate.value.title,
-    body: editableTemplate.value.body,
-  };
-
-  isEditing.value = false;
-  alertMessage.value = "저장되었습니다.";
-  showAlert.value = true;
-};
-
-// 이벤트 선택
-const selectEvent = (event) => {
-  selectedEvent.value = event;
-  fetchEventDetails(event.id);
-};
-
-// 이벤트 상태 업데이트
-const updateEventStatus = async (newStatus) => {
-  if (!selectedEvent.value) return;
-
-  const messages = {
-    CONFIRMED: "수정되었습니다.",
-    FALSE: "저장되었습니다.",
-    RESOLVED: "처리되었습니다.",
-  };
-
+async function loadTemplatesFromServer() {
+  // 서버에 없으면 로컬 기본값 그대로 사용
   try {
-    const response = await fetch(
-      `${API_BASE_URL}/events/${selectedEvent.value.id}`,
-      {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          status: newStatus,
-          action_by: 1,
-        }),
+    const j = await apiGet("/api/sms/templates");
+    const items = j?.data?.items ?? [];
+    for (const t of items) {
+      if (Number(t.template_no) === 1) {
+        templatesLocal.warning.title = t.title ?? templatesLocal.warning.title;
+        templatesLocal.warning.body = t.message_format ?? templatesLocal.warning.body;
+      } else if (Number(t.template_no) === 2) {
+        templatesLocal.fire.title = t.title ?? templatesLocal.fire.title;
+        templatesLocal.fire.body = t.message_format ?? templatesLocal.fire.body;
       }
+    }
+    // 현재 탭 편집값 재동기화
+    editableTemplate.value = { title: currentTemplate.value.title, body: currentTemplate.value.body };
+  } catch {}
+}
+
+async function ensureTemplateExists(templateNo, title, message_format) {
+  // 없으면 생성(POST) 후 template_id 확보
+  const j = await apiGet("/api/sms/templates");
+  const items = j?.data?.items ?? [];
+  const found = (items || []).find((x) => Number(x.template_no) === Number(templateNo));
+  if (found?.template_id) return found.template_id;
+
+  const res = await fetch("/api/sms/templates", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      template_no: Number(templateNo),
+      title,
+      message_format,
+      is_auto_send: Number(templateNo) === 2,
+      active: true,
+    }),
+  });
+
+  if (!res.ok) {
+    const jj = await res.json().catch(() => null);
+    const msg = jj?.error?.message || jj?.detail || `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  const jj = await res.json().catch(() => null);
+  return jj?.data?.item?.template_id;
+}
+
+const saveEdit = async () => {
+  try {
+    const tab = activeTab.value; // warning|fire
+    const templateNo = tab === "warning" ? 1 : 2;
+
+    // 로컬 반영(원본 동작)
+    templatesLocal[tab].title = editableTemplate.value.title;
+    templatesLocal[tab].body = editableTemplate.value.body;
+
+    // 서버 반영
+    const templateId = await ensureTemplateExists(
+      templateNo,
+      templatesLocal[tab].title,
+      templatesLocal[tab].body
     );
 
-    if (response.ok) {
-      alertMessage.value = messages[newStatus] || "업데이트되었습니다.";
-      showAlert.value = true;
-      fetchEvents();
-      if (selectedEvent.value) {
-        fetchEventDetails(selectedEvent.value.id);
-      }
-    } else {
-      alertMessage.value = "업데이트에 실패했습니다.";
-      showAlert.value = true;
+    const res = await fetch(`/api/sms/templates/${templateId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: templatesLocal[tab].title,
+        message_format: templatesLocal[tab].body,
+        is_auto_send: templateNo === 2,
+        active: true,
+      }),
+    });
+
+    if (!res.ok) {
+      const jj = await res.json().catch(() => null);
+      const msg = jj?.error?.message || jj?.detail || `HTTP ${res.status}`;
+      throw new Error(msg);
     }
-  } catch (error) {
-    console.error("Failed to update event status:", error);
-    alertMessage.value = "업데이트 중 오류가 발생했습니다.";
+
+    isEditing.value = false;
+    await loadTemplatesFromServer();
+
+    alertMessage.value = "저장되었습니다.";
+    showAlert.value = true;
+  } catch (e) {
+    alertMessage.value = `저장 실패: ${e.message}`;
     showAlert.value = true;
   }
 };
 
 // 초기 로드
-onMounted(() => {
-  fetchCameraList();
-  fetchEvents();
+onMounted(async () => {
+  // 기본 기간: today
+  applyDateFilter("today");
+  await fetchCameraList();
+  await loadTemplatesFromServer();
+  await fetchEvents();
 });
 </script>
 
 <style scoped>
 .chart-page {
   width: 100%;
+  height: 100%;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -797,13 +761,10 @@ onMounted(() => {
   background: #1e40af;
 }
 
-/* 메인 컨텐츠 */
 .main-content {
   display: flex;
   flex: 1;
-  min-width: 0;
-  max-height: 440px;
-  gap: 0px;
+  min-height: 0;
   padding: 10px;
 }
 
@@ -814,6 +775,7 @@ onMounted(() => {
   flex-shrink: 0;
   position: relative;
 }
+
 /* 이벤트 목록 */
 .event-list-section {
   flex: none;
@@ -829,7 +791,7 @@ onMounted(() => {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  table-layout: fixed; /* ⭐ 이게 핵심 */
+  table-layout: fixed;
 }
 
 .event-table thead {
@@ -844,19 +806,6 @@ onMounted(() => {
   text-align: left;
   font-weight: 600;
   border-bottom: 2px solid #ddd;
-}
-
-.event-table tbody {
-  /* display: block; */
-  overflow-y: auto;
-  max-height: calc(100% - 45px);
-}
-
-.event-table thead,
-.event-table tbody tr {
-  /* display: table; */
-  width: 100%;
-  table-layout: fixed;
 }
 
 .event-row {
@@ -914,7 +863,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 420px; /* 👈 여기서만 고정 */
+  min-height: 0px;
 }
 
 .empty-message {
@@ -956,6 +905,12 @@ onMounted(() => {
   color: #666;
 }
 
+.log-empty {
+  color: #666;
+  font-size: 12px;
+}
+
+/* 이미지 영역 */
 .image-area {
   flex: 1;
   display: flex;
@@ -963,8 +918,8 @@ onMounted(() => {
   justify-content: center;
   background: #000;
   border-radius: 6px;
-  margin-bottom: 20px;
-  min-height: 300px;
+  margin-bottom: 10px;
+  min-height: 240px;
   position: relative;
 }
 
@@ -976,6 +931,26 @@ onMounted(() => {
 
 .no-image {
   color: #666;
+  font-size: 14px;
+}
+
+/* 클립 영역(추가) */
+.clip-area {
+  height: 220px;
+  background: #000;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.clip-area video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.clip-empty {
+  color: #bbb;
   font-size: 14px;
 }
 
@@ -1013,21 +988,26 @@ onMounted(() => {
 .btn-false:hover {
   background: #1e40af;
 }
+.action-buttons button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 /* ================= TEMPLATE SECTION ================= */
-
 .template-section {
   padding: 10px;
-  flex-shrink: 0;
   background: white;
   border-top: 1px solid #ddd;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .template-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px; /* 간격 조절 */
+  margin-bottom: 6px;
 }
 
 /* 탭 */
@@ -1062,6 +1042,9 @@ onMounted(() => {
 .template-area {
   display: flex;
   gap: 20px;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
 }
 
 /* 본문 */
@@ -1069,6 +1052,7 @@ onMounted(() => {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-height: 0;
 }
 
 .template-main label {
@@ -1091,11 +1075,13 @@ onMounted(() => {
   resize: none;
   font-size: 13px;
   line-height: 1.6;
-  height: 170px;
+  height: auto;
   padding: 10px;
   border: 1px solid #d1d5db;
   border-radius: 6px;
   background: #f9f9f9;
+  flex: 1;
+  min-height: 0;
 }
 
 /* ================= TEMPLATE VARS ================= */
@@ -1108,6 +1094,9 @@ onMounted(() => {
 
 .template-vars {
   width: 240px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .template-vars h4 {
@@ -1118,12 +1107,10 @@ onMounted(() => {
 
 .template-vars ul {
   list-style: none;
-  padding-left: 0;   /* ⭐ 핵심 */
-  margin-left: 0;    /* 안전하게 같이 */
-}
-
-.template-vars li {
-  margin-bottom: 8px;
+  padding-left: 0;
+  margin-left: 0;
+  flex: 1;
+  overflow-y: auto;
 }
 
 .template-vars li span {
@@ -1140,27 +1127,6 @@ onMounted(() => {
   margin-top: 0;
 }
 
-/* 수정 모드 */
-.template-main input.editing,
-.template-main textarea.editing {
-  background: #ffffff;
-  border: 1px solid #2196f3;
-}
-
-/* 읽기 전용 */
-.template-main input:disabled,
-.template-main textarea:disabled {
-  background: #f9f9f9;
-  color: #555;
-  cursor: not-allowed;
-}
-
-.template-main input:focus,
-.template-main textarea:focus {
-  outline: 2px solid #2196f3;
-  outline-offset: 0;
-}
-
 /* 반응형 */
 @media (max-width: 1440px) {
   .detail-section {
@@ -1175,7 +1141,7 @@ onMounted(() => {
 
   .detail-section {
     width: 100%;
-    height: 400px;
+    height: 520px;
   }
 
   .template-area {
@@ -1195,5 +1161,28 @@ onMounted(() => {
   .btn-search {
     margin-left: 0;
   }
+}
+
+/* 세로 리사이저 */
+.v-resizer {
+  height: 12px;
+  cursor: row-resize;
+  background: transparent;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.v-resizer::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 5px;
+  height: 2px;
+  background: #d1d5db;
+}
+
+.v-resizer:hover::before {
+  background: #2563eb;
 }
 </style>

@@ -299,3 +299,23 @@ SHOW VARIABLES LIKE 'collation%';
 - overlay는 BE에서 렌더링되므로,
   FE에서 overlay가 보이면 **BE overlay cache → streams.py draw**가 정상 동작 중임을 의미합니다.
 - BE에서 overlay 상태를 확인할 때는 `GET /api/debug/overlay/{group}/{slot}`을 사용합니다.
+
+---
+
+## 2025-12-30 – ChartView 연동 확인 포인트(Backend API 기준)
+
+### (1) 이벤트 API 존재 확인(OpenAPI)
+```bash
+curl -s http://localhost:8000/openapi.json | python -c "import json,sys; d=json.load(sys.stdin); print('\n'.join([p for p in sorted(d.get('paths', {}).keys()) if p.startswith('/api/events')][:50]))"
+```
+
+### (2) 스냅샷/클립 존재 확인(파일 유무에 따라 200/404)
+```bash
+curl -I http://localhost:8000/api/events/59/snapshot || true
+curl -I http://localhost:8000/api/events/59/clip || true
+```
+
+### (3) 템플릿 API 확인
+```bash
+curl -s http://localhost:8000/api/sms/templates | head -n 50
+```

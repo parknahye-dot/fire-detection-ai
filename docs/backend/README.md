@@ -318,3 +318,13 @@ Frontend 연동 세부 사항은 `docs/frontend/*` 문서에서 별도로 관리
 
 ### 추가 확인 사항
 - backend-dev 컨테이너 내부에는 `rg(ripgrep)`가 기본으로 없을 수 있습니다. 검색은 `grep -RIn`을 사용합니다.
+
+---
+
+## 2025-12-30 – Storage(스냅샷/클립) 확인 메모
+
+- storage 경로는 컨테이너 기준 `/data/events/{event_id}/snapshot.jpg`, `/data/events/{event_id}/clip.mp4` 입니다.
+- 2025-12-30 기준 event_id=59는 meta만 존재하며 실제 파일은 생성되지 않았습니다.
+  - snapshot.meta.json / clip.meta.json 의 `note` 에 placeholder_only 상태가 명시되어 있습니다.
+- 따라서 FE에서 snapshot/clip URL을 호출할 때 404가 날 수 있으므로,
+  FE는 "있으면 표시, 없으면 빈 상태" 처리(현재 ChartView 구현 포함)를 유지합니다.

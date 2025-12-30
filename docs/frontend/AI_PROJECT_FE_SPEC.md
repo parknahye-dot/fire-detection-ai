@@ -149,3 +149,38 @@
 ### 스트림 URL 고정(상대 경로 + Vite proxy)
 - 그리드: `/api/streams/{group}/mosaic.mjpg`
 - 상세(슬롯): `/api/streams/{group}/{slot}.mjpg`
+
+---
+
+## Update Log (2025-12-30)
+
+### 1) ChartView(차트 탭) – Backend 연동 기준 확정(현재 구현/연동 포인트)
+- 이벤트 목록(좌측 테이블):
+  - `GET /api/events/?limit=200&offset=0` (+ 선택적으로 `cctv_id`, 단일 `level`)
+  - 응답: `data.items = [{ cctv, event } ...]`
+  - FE에서 기간/타입/복수 심각도는 추가 필터링 적용
+
+- 이벤트 상세(우측):
+  - `GET /api/events/{event_id}?log_limit=50`
+  - 응답: `data.item = { cctv, event, action_logs }`
+
+- 스냅샷/클립:
+  - `<img src="/api/events/{event_id}/snapshot">`
+  - `<video src="/api/events/{event_id}/clip">`
+  - 파일이 없으면 404가 날 수 있으므로, 클립은 `HEAD /api/events/{event_id}/clip`로 존재 확인 후 재생 여부를 결정함.
+
+### 2) SMS 템플릿(하단 템플릿 영역) – Backend API 매핑
+- 목록/조회:
+  - `GET /api/sms/templates`
+- 생성:
+  - `POST /api/sms/templates`
+- 수정:
+  - `PATCH /api/sms/templates/{template_id}`
+- FE 정책 매핑:
+  - template_no: `1=경고`, `2=화재` 고정
+  - 화재(2단계)는 자동 전송 개념이므로 `is_auto_send`를 fire 탭에서 true로 처리
+
+### 3) UI/동작(원복 요구 사항 관련 메모)
+- 차트 탭은 기존에 **좌/우 리사이즈**, **하단 템플릿 영역 세로 리사이즈** 같은 UI가 존재했으며,
+  디자인/CSS/리사이즈 UX는 기존 코드 수준으로 유지하는 것을 목표로 함.
+- Backend 연동 로직을 추가하더라도, 기존 UI(디자인/리사이즈/레이아웃)는 변경하지 않고 유지하는 방향으로 진행.

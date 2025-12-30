@@ -110,3 +110,17 @@ npm run dev
 ### 스트림 URL 고정(상대 경로 + Vite proxy)
 - 그리드: `/api/streams/{group}/mosaic.mjpg`
 - 상세(슬롯): `/api/streams/{group}/{slot}.mjpg`
+
+---
+
+## 2025-12-30 – ChartView(이벤트/클립/템플릿) 연동 메모
+
+- 이벤트:
+  - `/api/events/` 목록 → 좌측 리스트
+  - `/api/events/{event_id}?log_limit=...` → 우측 상세/로그
+- 파일:
+  - `/api/events/{event_id}/snapshot` → 리스트 썸네일
+  - `/api/events/{event_id}/clip` → 우측 video 재생(존재 확인 후 재생)
+- 템플릿:
+  - `/api/sms/templates` 기반 CRUD
+  - template_no 1=경고, 2=화재 고정

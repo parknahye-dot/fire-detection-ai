@@ -63,8 +63,9 @@
           </div>
 
           <div class="info-actions">
-            <button class="info-btn-save">저장</button>
-            <button class="info-btn-delete">삭제</button>
+            <button class="info-btn-save" @click="handleSaveUser">
+              저장
+            </button>
           </div>
         </div>
       </section>
@@ -100,18 +101,17 @@
             </thead>
             <tbody>
               <tr v-for="emp in employees" :key="emp.id">
-                <td>
-                  <input type="checkbox" v-model="emp.checked" />
-                </td>
+                <td><input type="checkbox" v-model="emp.checked" /></td>
                 <td>{{ emp.name }}</td>
                 <td>{{ emp.department }}</td>
                 <td>{{ emp.position }}</td>
                 <td>{{ emp.phone }}</td>
                 <td>
-                  <label class="switch">
-                    <input type="checkbox" v-model="emp.enabled" />
-                    <span class="slider"></span>
-                  </label>
+                  <label class="switch disabled">
+  <input type="checkbox" :checked="emp.enabled" disabled />
+  <span class="slider"></span>
+</label>
+
                 </td>
               </tr>
             </tbody>
@@ -146,7 +146,7 @@
     @cancel="showDeleteConfirm = false"
   />
 
-  <!-- ================= 직원 수정 (🔥 교체된 부분) ================= -->
+  <!-- ================= 직원 수정 ================= -->
   <EditEmployeeModal
     v-if="showEditEmployee"
     :employee="selectedEmployee"
@@ -175,6 +175,15 @@
     message="직원이 정상적으로 추가되었습니다."
     confirmText="확인"
     @close="showAddDone = false"
+  />
+
+  <!-- ✅ 정보 수정 완료 Alert -->
+  <AlertModal
+    v-if="showUserUpdateDone"
+    title="정보 수정 완료"
+    message="정보가 정상적으로 수정되었습니다."
+    confirmText="확인"
+    @close="showUserUpdateDone = false"
   />
 </template>
 
@@ -217,6 +226,7 @@ const validatePasswordConfirm = () => {
 
 /* ================= 전화번호 ================= */
 const phoneRegex = /^01[0-9]-\d{3,4}-\d{4}$/;
+const userPhoneError = ref("");
 
 const formatPhoneNumber = (v) => {
   const n = v.replace(/\D/g, "").slice(0, 11);
@@ -227,8 +237,6 @@ const formatPhoneNumber = (v) => {
   return `${n.slice(0, 3)}-${n.slice(3, 7)}-${n.slice(7)}`;
 };
 
-const userPhoneError = ref("");
-
 const onUserPhoneInput = (e) => {
   user.phone = formatPhoneNumber(e.target.value);
   userPhoneError.value =
@@ -237,51 +245,51 @@ const onUserPhoneInput = (e) => {
       : "";
 };
 
+/* ================= 정보 저장 ================= */
+const showUserUpdateDone = ref(false);
+
+const handleSaveUser = () => {
+  if (passwordErrors.password || passwordErrors.confirm) return;
+  if (userPhoneError.value) return;
+
+  // 👉 API 연동 위치
+  showUserUpdateDone.value = true;
+};
+
 /* ================= 직원 ================= */
 const employees = reactive([
   { id: 1, name: "박나혜", department: "인사팀", position: "회장", phone: "010-1234-5678", enabled: true, checked: false },
   { id: 2, name: "배수현", department: "IT팀", position: "이사", phone: "010-9876-5432", enabled: false, checked: false },
   { id: 3, name: "박주환", department: "관제센터", position: "수습", phone: "010-5555-6666", enabled: true, checked: false },
-  { id: 4, name: "데빌비", department: "IT팀", position: "대리", phone: "010-9876-5432", enabled: false, checked: false },
-  { id: 5, name: "한지은", department: "관제센터", position: "사원", phone: "010-2222-3333", enabled: true, checked: false },
-  { id: 6, name: "오승현", department: "인사팀", position: "대리", phone: "010-4444-5555", enabled: true, checked: false },
-  { id: 7, name: "서지훈", department: "관제센터", position: "과장", phone: "010-6666-7777", enabled: false, checked: false },
-  { id: 8, name: "강다은", department: "IT팀", position: "사원", phone: "010-8888-9999", enabled: true, checked: false },
 ]);
 
-/* ================= 검색 ================= */
+/* ================= 직원 관리 ================= */
 const showSearchEmployee = ref(false);
-const openSearchEmployee = () => {
-  showSearchEmployee.value = true;
-};
-
-/* ================= 직원 추가 ================= */
 const showAddEmployee = ref(false);
 const showAddDone = ref(false);
-
-const openAddEmployee = () => {
-  showAddEmployee.value = true;
-};
-
-const closeAddEmployee = () => {
-  showAddEmployee.value = false;
-};
-
-const handleAddEmployee = (emp) => {
-  employees.push({
-    id: Date.now(),
-    ...emp,
-    enabled: true,
-    checked: false,
-  });
-  closeAddEmployee();
-  showAddDone.value = true;
-};
-
-/* ================= 삭제 ================= */
 const showDeleteConfirm = ref(false);
 const showDeleteDone = ref(false);
 const showSelectError = ref(false);
+const showEditEmployee = ref(false);
+
+const selectedEmployee = reactive({
+  id: null,
+  name: "",
+  department: "",
+  position: "",
+  phone: "",
+  enabled: false,
+});
+
+const openSearchEmployee = () => (showSearchEmployee.value = true);
+const openAddEmployee = () => (showAddEmployee.value = true);
+const closeAddEmployee = () => (showAddEmployee.value = false);
+
+const handleAddEmployee = (emp) => {
+  employees.push({ id: Date.now(), ...emp, enabled: true, checked: false });
+  closeAddEmployee();
+  showAddDone.value = true;
+};
 
 const confirmDelete = () => {
   if (!employees.some((e) => e.checked)) {
@@ -299,38 +307,19 @@ const deleteCheckedEmployees = () => {
   showDeleteDone.value = true;
 };
 
-/* ================= 직원 수정 ================= */
-const showEditEmployee = ref(false);
-
-const selectedEmployee = reactive({
-  id: null,
-  name: "",
-  department: "",
-  position: "",
-  phone: "",
-  enabled: false,
-});
-
 const openEditEmployee = (emp) => {
-  selectedEmployee.id = emp.id;
-  selectedEmployee.name = emp.name;
-  selectedEmployee.department = emp.department;
-  selectedEmployee.position = emp.position;
-  selectedEmployee.phone = emp.phone;
-  selectedEmployee.enabled = emp.enabled;
-
+  Object.assign(selectedEmployee, emp);
   showSearchEmployee.value = false;
   showEditEmployee.value = true;
 };
 
 const applyUpdate = (updated) => {
   const target = employees.find((e) => e.id === updated.id);
-  if (!target) return;
-
-  Object.assign(target, updated);
+  if (target) Object.assign(target, updated);
   showEditEmployee.value = false;
 };
 </script>
+
 
 
 <style scoped>
@@ -454,11 +443,8 @@ button {
   color: #fff;
   padding : 0px 30px;
 }
+.info
 
-.info-btn-delete {
-  background: #ef4444;
-  color: #fff;
-}
 .info-btn-delete1 {
   background: #ef4444;
   color: #fff;
@@ -772,6 +758,11 @@ th {
   border-radius: 6px;
   border: none;
   cursor: pointer;
+}
+
+.switch.disabled {
+  pointer-events: none;   /* 클릭 차단 */
+  opacity: 0.5;           /* 비활성 느낌 */
 }
 
 </style>

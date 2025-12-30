@@ -42,18 +42,30 @@
         </button>
       </div>
 
-      <!-- 드래그 영역 (시각용) -->
+      <!-- 드래그 영역 -->
       <div class="drag-area"></div>
 
       <!-- 우측 창 제어 -->
       <div class="window-controls">
-        <button class="win-btn" @click="emit('minimize')">
+        <!-- 최소화 -->
+        <button class="win-btn" @click="minimize">
           <i class="bi bi-dash min-icon"></i>
         </button>
-        <button class="win-btn" @click="emit('maximize')">
-          <i class="bi bi-front max-icon"></i>
+
+        <!-- 최대화 / 복원 -->
+        <button class="win-btn" @click="toggleMaximize">
+          <i
+            v-if="!isMaximized"
+            class="bi bi-square max-icon"
+          ></i>
+          <i
+            v-else
+            class="bi bi-front restore-icon"
+          ></i>
         </button>
-        <button class="win-btn close" @click="emit('close')">
+
+        <!-- 닫기 -->
+        <button class="win-btn close" @click="closeWindow">
           <i class="bi bi-x close-icon"></i>
         </button>
       </div>
@@ -63,10 +75,10 @@
 </template>
 
 <script setup>
+import { ref, onMounted } from 'vue'
 import FireSystemLogo from '../assets/FireSystemLogo.png'
 import { useRouter, useRoute } from 'vue-router'
 
-/* props */
 defineProps({
   isLoggedIn: {
     type: Boolean,
@@ -74,19 +86,39 @@ defineProps({
   }
 })
 
-/* emits */
-const emit = defineEmits(['minimize', 'maximize', 'close'])
-
-/* router */
 const router = useRouter()
 const route = useRoute()
 
-/* 이동 함수 */
+const isMaximized = ref(false)
+
 const go = (name) => {
   if (route.name !== name) {
     router.push({ name })
   }
 }
+
+/* ===== Electron Window Control ===== */
+const minimize = () => {
+  window.windowAPI?.minimize()
+}
+
+const toggleMaximize = () => {
+  window.windowAPI?.maximize()
+}
+
+const closeWindow = () => {
+  window.windowAPI?.close()
+}
+
+onMounted(() => {
+  window.windowAPI?.onMaximize(() => {
+    isMaximized.value = true
+  })
+
+  window.windowAPI?.onUnmaximize(() => {
+    isMaximized.value = false
+  })
+})
 </script>
 
 <style scoped>
@@ -100,6 +132,8 @@ const go = (name) => {
   background: #f3f3f3;
   border-bottom: 1px solid #d0d0d0;
   z-index: 9999;
+
+  -webkit-app-region: drag; /* ⭐ 핵심 */
 }
 
 .titlebar-inner {
@@ -130,6 +164,8 @@ const go = (name) => {
   transform: translate(-50%, -50%);
   display: flex;
   gap: 8px;
+
+  -webkit-app-region: no-drag;
 }
 
 .center-menu button {
@@ -149,9 +185,8 @@ const go = (name) => {
 }
 
 .center-menu button.active {
-  background: #ffffff;
-
-    box-shadow:
+  background: #f3f3f3;
+  box-shadow:
     0 4px 10px rgba(0, 0, 0, 0.15),
     0 1px 3px rgba(0, 0, 0, 0.1);
 }
@@ -161,11 +196,6 @@ const go = (name) => {
   color: #111;
 }
 
-/* ===== DRAG AREA ===== */
-.drag-area {
-  height: 100%;
-}
-
 /* ===== WINDOW CONTROLS ===== */
 .window-controls {
   position: absolute;
@@ -173,6 +203,8 @@ const go = (name) => {
   right: 0;
   height: 100%;
   display: flex;
+
+  -webkit-app-region: no-drag;
 }
 
 .win-btn {
@@ -198,7 +230,20 @@ const go = (name) => {
   color: #fff;
 }
 
-.min-icon { font-size: 20px; }
-.max-icon { font-size: 15px; }
-.close-icon { font-size: 20px; }
+/* ===== ICON SIZE SPEC ===== */
+.min-icon {
+  font-size: 20px;
+}
+
+.max-icon {
+  font-size: 14px;
+}
+
+.restore-icon {
+  font-size: 13.13px;
+}
+
+.close-icon {
+  font-size: 20px;
+}
 </style>

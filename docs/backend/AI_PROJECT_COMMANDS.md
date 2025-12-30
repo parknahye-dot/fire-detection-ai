@@ -1439,3 +1439,49 @@ docker compose exec -T db mysql -uroot -proot fire_db -e \
  ORDER BY id DESC
  LIMIT 5;"
 ```
+
+---
+
+## 2025-12-30 – Storage/파일 저장 상태 점검 & OpenAPI 경로 확인
+
+### (1) 컨테이너 내부 storage 경로 출력
+```bash
+docker compose exec -T backend python -c "from app.services.storage import get_snapshot_path, get_clip_path; print('snapshot=', get_snapshot_path(59)); print('clip=', get_clip_path(59))"
+```
+
+### (2) 실제 파일 존재 여부 점검(event_id=59)
+```bash
+docker compose exec -T backend sh -lc "ls -la /data/events/59 || true; find /data/events/59 -maxdepth 2 -type f -print || true"
+```
+
+### (3) 최근 event 폴더/파일 샘플 체크
+```bash
+docker compose exec -T backend sh -lc "ls -la /data/events | tail -n 30; find /data/events -maxdepth 3 -type f \( -name snapshot.jpg -o -name clip.mp4 \) | tail -n 30"
+```
+
+### (4) meta 파일 내용 확인(원인 단서)
+```bash
+docker compose exec -T backend sh -lc "echo '--- snapshot.meta.json'; cat /data/events/59/snapshot.meta.json; echo; echo '--- clip.meta.json'; cat /data/events/59/clip.meta.json; echo"
+```
+
+### (5) 저장 실패 흔적 로그 grep(있으면 에러/traceback 잡기)
+```bash
+docker logs --tail 300 fire-project-backend-1 | egrep -i "snapshot|clip|upload|File|error|traceback" || true
+docker logs --tail 300 fire-project-backend-dev-1 | egrep -i "snapshot|clip|upload|File|error|traceback" || true
+```
+
+### (6) OpenAPI 경로 빠르게 확인
+```bash
+curl -s http://localhost:8000/openapi.json | python -c "import json,sys; d=json.load(sys.stdin); print('\n'.join(sorted(d.get('paths', {}).keys())[:80]))"
+```
+
+### (7) Backend 코드 변경 반영(컨테이너 COPY 구조 → 재빌드 필요)
+```bash
+docker compose up -d --build backend backend-dev
+```
+
+### (8) 컨테이너에 반영된 코드 확인(파일 경로/함수 source 일부 출력)
+```bash
+docker compose exec -T backend python -c "import inspect; import app.services.sms as s; print(s.__file__); print(inspect.getsource(s.send_sms)[:300])"
+docker compose exec -T backend-dev python -c "import inspect; import app.services.sms as s; print(s.__file__); print(inspect.getsource(s.send_sms)[:300])"
+```

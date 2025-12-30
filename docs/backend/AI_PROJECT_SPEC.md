@@ -1222,3 +1222,36 @@ fire-project/
 - 단일: `GET /api/streams/{group_no}/{slot_no}.mjpg`
 - slot → device_id 매핑은 DB(`cctv.group_no + cctv_index`)에서 조회하며,
   device_id는 videos 디렉토리의 **파일명**으로 해석합니다.
+
+---
+
+## Update Log (2025-12-30)
+
+### 1) Storage 경로 확인 결과 (/data/events/{event_id}/...)
+- Backend 컨테이너 내부에서 storage 경로 출력 기준:
+  - snapshot: `/data/events/{event_id}/snapshot.jpg`
+  - clip: `/data/events/{event_id}/clip.mp4`
+
+- 2025-12-30 기준, event_id=59 폴더에는 실제 파일(`snapshot.jpg`, `clip.mp4`)이 없고,
+  아래 meta 파일만 존재함:
+  - `/data/events/59/snapshot.meta.json`
+  - `/data/events/59/clip.meta.json`
+
+- meta 내용(핵심 키워드):
+  - `storage_policy` 가 placeholder_only임을 명시하고 있으며,
+  - 현재는 "image/clip 입력 파이프라인 준비 전" 상태로,
+    meta만 생성되고 실제 파일은 생성되지 않는 것이 정상 동작임.
+
+### 2) Snapshot/Clip API 동작(파일 유무에 따른 응답)
+- `/api/events/{event_id}/snapshot` / `/api/events/{event_id}/clip` 은
+  파일이 존재하는 경우에만 정상 응답이 가능하며,
+  파일이 없으면(placeholder_only 상태) 404 응답이 발생할 수 있음.
+- 2025-12-30 기준 샘플 확인에서,
+  일부 event_id는 실제 파일이 존재했음(예: `/data/events/1/clip.mp4`, `/data/events/26/clip.mp4`, `/data/events/26/snapshot.jpg`).
+
+### 3) OpenAPI에서 확인된 관련 엔드포인트(발췌)
+- AI 입력: `/api/ai/detections`
+- 이벤트 조회/상세: `/api/events/`, `/api/events/{event_id}`
+- 이벤트 파일: `/api/events/{event_id}/snapshot`, `/api/events/{event_id}/clip`
+- 스트림: `/api/streams/{group_no}/mosaic.mjpg`, `/api/streams/{group_no}/{slot_no}.mjpg`
+- WebSocket 테스트: `/api/ws/test-broadcast`

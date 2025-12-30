@@ -121,3 +121,128 @@ docker compose ps
 - `scripts/ai_send_event.py`
 - `docs/backend/*`
 - `docs/frontend/*`
+
+---
+
+## 2025-12-30 – 운영/검증 메모 누적 (Storage/SMS/FE)
+
+### Backend Storage (이벤트 파일 저장 경로 및 현재 동작 확인)
+
+Backend 컨테이너 내부에서 이벤트 파일 경로는 아래 규칙으로 산출됩니다.
+
+- 대표 이미지(스냅샷): `/data/events/{event_id}/snapshot.jpg`
+- 대표 클립: `/data/events/{event_id}/clip.mp4`
+- 메타 파일:
+  - `/data/events/{event_id}/snapshot.meta.json`
+  - `/data/events/{event_id}/clip.meta.json`
+
+예시(event_id=59):
+
+```bash
+docker compose exec -T backend python -c "from app.services.storage import get_snapshot_path, get_clip_path; print('snapshot=', get_snapshot_path(59)); print('clip=', get_clip_path(59))"
+# snapshot= /data/events/59/snapshot.jpg
+# clip= /data/events/59/clip.mp4
+```
+
+현재 확인된 상태는 아래와 같습니다.
+
+- `/data/events/59/` 폴더는 존재하지만 `snapshot.jpg`, `clip.mp4`는 없고,
+  `snapshot.meta.json`, `clip.meta.json`만 존재합니다.
+- 메타 내용은 “placeholder_only” 상태를 명시하고 있으며,
+  실제 이미지/클립 입력(저장) 로직이 연결되기 전까지는 메타만 생성되는 흐름이 존재합니다.
+
+```bash
+docker compose exec -T backend sh -lc "ls -la /data/events/59 || true; find /data/events/59 -maxdepth 2 -type f -print || true"
+docker compose exec -T backend sh -lc "echo '--- snapshot.meta.json'; cat /data/events/59/snapshot.meta.json; echo; echo '--- clip.meta.json'; cat /data/events/59/clip.meta.json; echo"
+```
+
+샘플로 일부 이벤트에는 파일이 존재하는 것이 확인되었습니다.
+
+- 예: `/data/events/26/` 에 `snapshot.jpg`, `clip.mp4` 존재
+- 예: `/data/events/1/` 에 `clip.mp4` 존재
+
+```bash
+docker compose exec -T backend sh -lc "find /data/events -maxdepth 3 -type f \( -name snapshot.jpg -o -name clip.mp4 \) | tail -n 30"
+```
+
+프로젝트 루트 기준으로 데이터 폴더 후보를 확인한 결과(호스트):
+
+- `./data` 디렉토리가 존재합니다.
+- 컨테이너 내부 `/data`는 이 호스트 `./data`와 볼륨 마운트로 연결되어야 “재부팅 이후에도 파일이 남는 구조”가 됩니다.
+  (볼륨/마운트가 맞지 않으면 컨테이너 재생성 시 파일이 사라질 수 있습니다.)
+
+```bash
+cd ~/Projects/fire-project
+ls -la
+find . -maxdepth 4 -type d \( -iname "*data*" -o -iname "*storage*" -o -iname "*snap*" -o -iname "*clip*" \) -print
+```
+
+### Backend OpenAPI (현재 노출 경로 확인)
+
+현재 백엔드에서 노출되는 경로는 `openapi.json` 기준으로 아래가 확인됩니다.
+
+```bash
+curl -s http://localhost:8000/openapi.json | python -c "import json,sys; d=json.load(sys.stdin); print('\n'.join(sorted(d.get('paths', {}).keys())[:80]))"
+```
+
+(예시 출력에 포함된 주요 경로)
+- `/api/ai/detections`
+- `/api/cctv`, `/api/cctv/{cctv_id}`
+- `/api/events/`, `/api/events/{event_id}`, `/api/events/{event_id}/snapshot`, `/api/events/{event_id}/clip`
+- `/api/sms/send`, `/api/sms/templates`, `/api/sms/templates/{template_id}`
+- `/api/streams/{group_no}/mosaic.mjpg`, `/api/streams/{group_no}/{slot_no}.mjpg`
+- `/api/ws/test-broadcast`
+
+### Backend 빌드/반영 규칙 (이미지 COPY 구조)
+
+현재 backend 컨테이너는 “소스 바인드 마운트”가 아니라 “이미지에 COPY” 구조이므로,
+`backend/app` 코드 변경을 컨테이너에 반영하려면 빌드가 필요합니다.
+
+```bash
+docker compose up -d --build backend backend-dev
+```
+
+컨테이너가 실제로 새 코드를 사용 중인지 확인할 때는,
+컨테이너 내부에서 모듈 파일 경로/소스 일부를 출력해서 확인합니다.
+
+```bash
+docker compose exec -T backend python -c "import inspect; import app.services.sms as s; print(s.__file__); print(inspect.getsource(s.send_sms)[:300])"
+docker compose exec -T backend-dev python -c "import inspect; import app.services.sms as s; print(s.__file__); print(inspect.getsource(s.send_sms)[:300])"
+```
+
+### SMS (로그/멱등/안전 스위치 정책 반영)
+
+Backend의 SMS 발송은 “provider 패턴 + 안전 스위치 + 멱등/쿨다운” 기준을 따릅니다.
+
+- 발송 대상 정책
+  - `employees.sms_enabled = 1` 인 직원만 발송 대상으로 사용합니다.
+  - 자동/수동 공통 적용입니다.
+- Provider 선택 규칙
+  - `SMS_PROVIDER=stub|real` (기본 stub)
+  - `SMS_REAL_ENABLED=1` 이 아닌 경우 `real`을 지정해도 강제로 stub로 다운그레이드합니다.
+- 로그 기록 규칙(시도 1회 = 로그 1회)
+  - 실제 발송이든 dry_run이든 “시도(send_sms 호출)” 자체는 로그 1회로 기록됩니다.
+  - 단, 수동 발송은 “쿨다운 내 중복 요청”은 routers에서 차단하여 `send_sms()` 자체를 호출하지 않도록 해서 “중복 로그”를 방지합니다.
+- detail JSON 저장 규칙
+  - `json.dumps(..., separators=(",", ":"))` 로 공백 없는 compact JSON으로 저장하여,
+    이후 LIKE 기반 멱등 조건이 “공백 유무”에 흔들리지 않도록 처리합니다.
+- AUTO 멱등
+  - 동일 event_id에 대해 AUTO SEND_SMS는 1회만 시도되도록 가드합니다.
+
+(해당 변경/검증은 `backend/app/services/sms.py`, `backend/app/routers/sms.py` 기반으로 반영됩니다.)
+
+### Frontend (Chart 탭 관련)
+
+Chart 탭(이벤트 목록/상세/클립/템플릿)은 다음 요구를 동시에 만족해야 합니다.
+
+- 기존 UI/디자인/CSS/리사이즈(좌우, 상하) 동작을 유지
+- Backend 실제 API 기준으로 데이터 로딩/표시를 연결
+  - 이벤트 목록: `/api/events/`
+  - 이벤트 상세 + 로그: `/api/events/{event_id}?log_limit=...`
+  - 스냅샷/클립: `/api/events/{event_id}/snapshot`, `/api/events/{event_id}/clip`
+  - 템플릿: `/api/sms/templates`, `/api/sms/templates/{template_id}`
+- 스냅샷/클립은 “파일 미존재(404)”가 발생할 수 있으므로,
+  UI는 “있으면 표시, 없으면 빈 상태”를 정상 케이스로 취급해야 합니다.
+
+(Chart 탭의 “기존 UI 유지 + API 연결”은 Frontend 단에서 파일 1개 단위로 단계적으로 반영합니다.)
+

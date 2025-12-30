@@ -66,9 +66,10 @@
           <button class="modal-close" @click="closeModal">✕</button>
         </div>
 
-        <div class="modal-video">
+        <div class="modal-video" ref="modalVideoEl">
           <img
             v-if="modalSrc"
+            ref="modalImgEl"
             :key="modalKey"
             class="mjpg modal-mjpg"
             :src="modalSrc"
@@ -76,6 +77,30 @@
             @load="onModalOk"
             @error="onModalError"
           />
+
+          <!-- ✅ Detection Overlay (SVG) -->
+          <svg
+            v-if="isModalOpen && overlayRects.length > 0"
+            class="overlay-svg"
+            :style="overlayStyle"
+            :width="overlayW"
+            :height="overlayH"
+            :viewBox="`0 0 ${overlayW} ${overlayH}`"
+            preserveAspectRatio="none"
+          >
+            <rect
+              v-for="(r, i) in overlayRects"
+              :key="i"
+              :x="r.x"
+              :y="r.y"
+              :width="r.w"
+              :height="r.h"
+              fill="none"
+              stroke="rgba(0, 255, 0, 0.95)"
+              stroke-width="2"
+            />
+          </svg>
+
           <span v-if="modalStatus !== 'online'" class="placeholder">
             NO SIGNAL
           </span>
@@ -140,6 +165,10 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue"
  *
  * ✅ 감지 박스(바운딩 박스)는 "AI가 영상에 직접 그려서 스트림으로 송출"이 목표이면
  *   FE는 별도 구현 없이 스트림만 잘 보여주면 됩니다.
+ *
+ * ✅ (이번 단계 추가)
+ * - WS payload에 boxes가 포함되어 오면, "모달 영상 위"에 SVG overlay로 박스를 표시한다.
+ * - object-fit: contain 때문에 생기는 레터박스를 고려하여, 실제 영상 표시 영역에만 overlay를 맞춘다.
  */
 
 const SLOTS_PER_GROUP = 12;
@@ -179,6 +208,143 @@ const slotMeta = ref({}); // { [slot:number]: { id:number, location:string|null 
 // - activeBySlot[slot] = { event_id, level, event_type, status }
 // =========================
 const activeBySlot = ref({}); // { [slot:number]: { event_id:number, level:number, event_type:string, status:string } }
+
+// =========================
+// ✅ Overlay (이번 단계 추가)
+// =========================
+const modalVideoEl = ref(null);
+const modalImgEl = ref(null);
+
+// WS로 받은 "현재 모달 슬롯의 최신 boxes"만 들고 있음
+const overlayPayload = ref(null); // { boxes, box_coord?, frame_w?, frame_h? }
+
+// object-fit: contain 결과로 실제 영상이 그려진 영역
+const overlayGeom = ref({
+  left: 0,
+  top: 0,
+  w: 0,
+  h: 0,
+});
+
+const overlayW = computed(() => Math.max(0, Math.round(overlayGeom.value.w)));
+const overlayH = computed(() => Math.max(0, Math.round(overlayGeom.value.h)));
+
+const overlayStyle = computed(() => ({
+  position: "absolute",
+  left: `${overlayGeom.value.left}px`,
+  top: `${overlayGeom.value.top}px`,
+  pointerEvents: "none",
+}));
+
+function clearOverlay() {
+  overlayPayload.value = null;
+}
+
+function getContainRect(containerW, containerH, mediaW, mediaH) {
+  if (!containerW || !containerH || !mediaW || !mediaH) {
+    return { left: 0, top: 0, w: 0, h: 0 };
+  }
+  const scale = Math.min(containerW / mediaW, containerH / mediaH);
+  const w = mediaW * scale;
+  const h = mediaH * scale;
+  const left = (containerW - w) / 2;
+  const top = (containerH - h) / 2;
+  return { left, top, w, h };
+}
+
+function updateOverlayGeom() {
+  const box = modalVideoEl.value;
+  const img = modalImgEl.value;
+  if (!box || !img) return;
+
+  const cw = box.clientWidth || 0;
+  const ch = box.clientHeight || 0;
+
+  // MJPEG는 naturalWidth/Height가 잡힐 수도 있고, 0일 수도 있음
+  const nw = img.naturalWidth || 0;
+  const nh = img.naturalHeight || 0;
+
+  // natural이 없으면 contain 정밀 계산 불가 → overlay 숨김(깨짐 방지)
+  if (!nw || !nh) {
+    overlayGeom.value = { left: 0, top: 0, w: 0, h: 0 };
+    return;
+  }
+
+  overlayGeom.value = getContainRect(cw, ch, nw, nh);
+}
+
+// overlayRects: overlayW/H 기준의 화면 좌표 rect 목록
+const overlayRects = computed(() => {
+  const p = overlayPayload.value;
+  if (!p?.boxes?.length) return [];
+  const W = overlayW.value;
+  const H = overlayH.value;
+  if (!W || !H) return [];
+
+  const frameW = Number(p.frame_w || 0);
+  const frameH = Number(p.frame_h || 0);
+  const coord = String(p.box_coord || "").toLowerCase(); // "norm" | "px" 등
+
+  // 좌표계 판단:
+  // - coord 명시가 있으면 우선
+  // - frame_w/h 있으면 px 기반
+  // - 그 외는 휴리스틱(추측입니다): sample이 0~1 범위면 정규화로 간주
+  const isNorm = (() => {
+    if (coord === "norm" || coord === "normalized") return true;
+    if (coord === "px" || coord === "pixel") return false;
+    if (frameW > 0 && frameH > 0) return false;
+
+    // 추측입니다: x1,y1,x2,y2가 모두 0~1이면 정규화로 본다
+    const sample = p.boxes[0] || {};
+    const nums = [sample.x1, sample.y1, sample.x2, sample.y2].map((v) => Number(v));
+    if (nums.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)) return true;
+    return false;
+  })();
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  // boxes는 dict 형태라 키가 확정이 아님 → 우선 x1,y1,x2,y2만 지원
+  // (AI/BE가 다른 포맷이면, 실제 스키마 확인 후 매핑을 추가해야 함)
+  const out = [];
+  for (const b of p.boxes) {
+    const x1 = Number(b?.x1);
+    const y1 = Number(b?.y1);
+    const x2 = Number(b?.x2);
+    const y2 = Number(b?.y2);
+    if (![x1, y1, x2, y2].every((v) => Number.isFinite(v))) continue;
+
+    let rx1, ry1, rx2, ry2;
+
+    if (isNorm) {
+      rx1 = x1 * W;
+      ry1 = y1 * H;
+      rx2 = x2 * W;
+      ry2 = y2 * H;
+    } else if (frameW > 0 && frameH > 0) {
+      rx1 = (x1 / frameW) * W;
+      ry1 = (y1 / frameH) * H;
+      rx2 = (x2 / frameW) * W;
+      ry2 = (y2 / frameH) * H;
+    } else {
+      // px인데 frameW/H가 없으면 스케일 불가 → 표시 포기(깨짐 방지)
+      continue;
+    }
+
+    const xx1 = clamp(Math.min(rx1, rx2), 0, W);
+    const yy1 = clamp(Math.min(ry1, ry2), 0, H);
+    const xx2 = clamp(Math.max(rx1, rx2), 0, W);
+    const yy2 = clamp(Math.max(ry1, ry2), 0, H);
+
+    const w = xx2 - xx1;
+    const h = yy2 - yy1;
+    if (w <= 1 || h <= 1) continue;
+
+    out.push({ x: xx1, y: yy1, w, h });
+  }
+  return out;
+});
 
 // =========================
 // Mosaic src (group 변경 시 즉시 재연결)
@@ -308,6 +474,7 @@ async function refreshGroupData(groupNo) {
 // Modal open/close
 // =========================
 const openModal = async (slot) => {
+  clearOverlay(); // ✅ 모달 열 때 overlay 초기화
   selectedIndex.value = slot;
   modalStatus.value = "connecting";
   isModalOpen.value = true;
@@ -318,9 +485,13 @@ const openModal = async (slot) => {
   modalKey.value += 1;
   const base = streamUrl(selectedGroup.value, slot);
   modalSrc.value = `${base}?t=${Date.now()}`;
+
+  await nextTick();
+  updateOverlayGeom();
 };
 
 const closeModal = async () => {
+  clearOverlay(); // ✅ 닫을 때 overlay 제거
   modalSrc.value = "";
   isModalOpen.value = false;
   await nextTick();
@@ -340,9 +511,12 @@ const onMosaicError = () => {
 
 const onModalOk = () => {
   modalStatus.value = "online";
+  // ✅ img 로드 시점에 overlay 영역 계산
+  nextTick(() => updateOverlayGeom());
 };
 const onModalError = () => {
   modalStatus.value = "offline";
+  clearOverlay();
 };
 
 // 상단 상태표시는 mosaic 기준
@@ -385,8 +559,7 @@ watch(
 // =========================
 // ✅ WS: 이벤트 수신 시 자동 모달 오픈
 // - backend/app/routers/ws_events.py : /api/ws/events
-// - payload 예상(코드 기준):
-//   { type, group_no, slot_no, cctv_id, event_id, level, status, event_type, ... }
+// - /api/ws/test-broadcast 로 payload 그대로 브로드캐스트 가능
 // =========================
 let ws = null;
 function connectWs() {
@@ -412,15 +585,30 @@ function connectWs() {
       const slot = Number(msg?.slot_no);
       if (!(slot >= 1 && slot <= SLOTS_PER_GROUP)) return;
 
+      // ✅ (추가) 현재 모달이 열려 있고 해당 슬롯이면 boxes 반영
+      if (isModalOpen.value && Number(selectedIndex.value) === slot) {
+        const boxes = Array.isArray(msg?.boxes) ? msg.boxes : [];
+        if (boxes.length > 0) {
+          overlayPayload.value = {
+            boxes,
+            box_coord: msg?.box_coord, // 있으면 사용
+            frame_w: msg?.frame_w, // 있으면 사용
+            frame_h: msg?.frame_h, // 있으면 사용
+          };
+          await nextTick();
+          updateOverlayGeom();
+        } else {
+          clearOverlay();
+        }
+      }
+
       // active 최신화(서버 기준으로 맞추기)
       // NOTE: 이벤트가 RESOLVED면 active가 사라질 수 있음
       await loadActiveEvents(selectedGroup.value);
 
       // ✅ 서버는 EVENT_CREATED/EVENT_PROMOTED/EVENT_RESOLVED 형태가 올 수 있으므로 호환 처리
       const raw = String(msg?.type || "").toUpperCase();
-      const t = raw.startsWith("EVENT_")
-        ? raw.slice("EVENT_".length)
-        : raw;
+      const t = raw.startsWith("EVENT_") ? raw.slice("EVENT_".length) : raw;
 
       if (t === "CREATED" || t === "PROMOTED") {
         await openModal(slot);
@@ -443,11 +631,26 @@ function connectWs() {
   }
 }
 
+let ro = null;
+
 onMounted(() => {
   connectWs();
+
+  // ✅ modal-video 크기 변화에 맞춰 overlay 영역 재계산
+  try {
+    ro = new ResizeObserver(() => updateOverlayGeom());
+    if (modalVideoEl.value) ro.observe(modalVideoEl.value);
+  } catch {
+    ro = null;
+  }
 });
 
 onBeforeUnmount(() => {
+  try {
+    ro?.disconnect();
+  } catch {}
+  ro = null;
+
   try {
     ws?.close();
   } catch {}
@@ -520,9 +723,15 @@ select.group-select {
   border-radius: 50%;
 }
 
-.status.online .dot { background: #22c55e; }
-.status.connecting .dot { background: #facc15; }
-.status.offline .dot { background: #ef4444; }
+.status.online .dot {
+  background: #22c55e;
+}
+.status.connecting .dot {
+  background: #facc15;
+}
+.status.offline .dot {
+  background: #ef4444;
+}
 
 /* ====== Mosaic Grid ====== */
 .cctv-grid.mosaic-grid {
@@ -562,9 +771,9 @@ select.group-select {
   position: relative;
   cursor: pointer;
   pointer-events: auto;
-  outline: 1px solid rgba(255,255,255,0.10);
+  outline: 1px solid rgba(255, 255, 255, 0.1);
   outline-offset: -1px;
-  background: rgba(0,0,0,0.00);
+  background: rgba(0, 0, 0, 0);
 }
 
 .mosaic-cell.selected {
@@ -578,7 +787,7 @@ select.group-select {
   left: 6px;
   font-size: 11px;
   color: #eee;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
 }
 
 .cell-name {
@@ -587,13 +796,13 @@ select.group-select {
   right: 6px;
   font-size: 11px;
   color: #ccc;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
 }
 
 .mosaic-fallback {
   position: absolute;
   inset: 0;
-  background: rgba(0,0,0,0.55);
+  background: rgba(0, 0, 0, 0.55);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -617,7 +826,7 @@ select.group-select {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.45);
+  background: rgba(0, 0, 0, 0.45);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -673,7 +882,7 @@ select.group-select {
   justify-content: center;
   color: #fff;
   font-size: 14px;
-  background: rgba(0,0,0,0.35);
+  background: rgba(0, 0, 0, 0.35);
 }
 
 .modal-info {
@@ -747,4 +956,11 @@ select.group-select {
   border: 1px solid #dc2626;
   color: #fff;
 }
+
+/* ====== Overlay ====== */
+.overlay-svg {
+  position: absolute;
+  z-index: 5;
+}
+
 </style>

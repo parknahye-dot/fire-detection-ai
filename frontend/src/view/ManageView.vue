@@ -281,7 +281,11 @@ const addLocation = ref('')
 const addDeviceId = ref('')
 const addError = ref('')
 
-const addBlocked = computed(() => !!currentItem.value?.id)
+const addBlocked = computed(() => {
+  const v = currentItem.value?.device_id
+  return !!(v && String(v).trim()) // device_id가 있으면 "등록됨"
+})
+
 
 function openAddModal() {
   addError.value = ''
@@ -443,8 +447,9 @@ async function confirmDelete() {
 .mini-hint { margin-top: 6px; font-size: 12px; color: #666; line-height: 1.4; }
 
 .preview-wrap { flex: 1; padding-bottom: 30px; }
-.preview-frame { width: 100%; height: 100%; background: #000; position: relative; overflow: hidden; }
-.preview { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* .preview-frame { width: 100%; height: 100%; background: #000; position: relative; overflow: hidden; } */
+.preview-frame { display:flex; align-items:center; justify-content:center; }
+.preview { width: 100%; height: 100%; object-fit: contain; display: block; }
 .no-signal {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: #fff; font-weight: 700; letter-spacing: 1px;

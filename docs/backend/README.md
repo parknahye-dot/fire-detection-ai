@@ -336,3 +336,23 @@ Frontend 연동 세부 사항은 `docs/frontend/*` 문서에서 별도로 관리
 
 - FE ChartView가 BE API와 연동되어 이벤트 목록/상세/로그, 스냅샷/클립 조회, SMS 템플릿 편집(저장 시 DB 반영)까지 검증된 상태입니다.
 - 스냅샷/클립은 이벤트마다 파일 유무가 다를 수 있으며, meta-only 이벤트는 미디어 미표시가 정상입니다.
+
+
+### (추가) 스트림 스냅샷 엔드포인트
+
+- RAW 1장(추론 입력): `GET /api/streams/{group_no}/{slot_no}.jpg`
+- overlay 포함 1장(디버그/대표 이미지 저장용): `GET /api/streams/{group_no}/{slot_no}.overlay.jpg`
+
+### (추가) 대표 이미지(snapshot.jpg) 저장 방식
+
+- 이벤트 CREATE 직후 backend가 **현재 프레임**을 기준으로 snapshot.jpg를 1회 저장합니다(멱등, best-effort).
+- 컨테이너 내부에서 자기 자신을 호출하기 위해 `.env`/compose에서 아래 값을 사용합니다.
+  - `SELF_HTTP_PORT` 또는 필요 시 `SELF_BASE_URL`
+---
+
+## SMS 자동 발송 제어
+
+- 자동 발송은 전역 설정 + 직원 설정을 모두 만족해야 동작한다.
+- 기본 정책:
+  - 초기/시연 환경: OFF
+  - 운영 전환 시 명시적으로 ON

@@ -1020,6 +1020,12 @@ fire-project/
 ### 확정 내용
 - CCTV 테스트용 MJPEG 스트림 API를 추가했다.
   - `GET /api/streams/{group_no}/{slot_no}.mjpg`
+- `GET /api/streams/{group_no}/{slot_no}.jpg`
+  - AI 추론 입력용 "현재 화면 1장(RAW)"
+  - 서버는 `.jpg`에는 overlay를 절대 그리지 않는다. (정합성 유지 목적)
+- `GET /api/streams/{group_no}/{slot_no}.overlay.jpg`
+  - 디버그/검증/대표 이미지 저장용 "현재 프레임 + overlay 1장"
+  - event_session의 in-memory overlay cache를 기준으로 서버에서 그린 결과를 내려준다.
 - OpenCV 기반으로 mp4 파일을 프레임 단위로 읽어 MJPEG으로 스트리밍한다.
 
 ### 테스트 영상
@@ -1277,3 +1283,39 @@ fire-project/
 - clip 경로: `/data/events/{event_id}/clip.mp4`
 - 실제 파일 없이 `snapshot.meta.json`, `clip.meta.json`만 존재하는 이벤트가 존재할 수 있으며,
   이 경우 FE는 미디어를 표시하지 않고 UI가 깨지지 않도록 처리합니다.
+
+
+### (추가) 대표 이미지(snapshot.jpg) 저장 시 SELF_HTTP_PORT / SELF_BASE_URL 사용
+
+- 이벤트 최초 CREATE 직후 snapshot.jpg(대표 이미지)를 **멱등(best-effort)** 으로 1회 저장한다.
+- 정합성(현재 프레임) 유지를 위해 `videos/{device_id}`를 새로 열어 캡처하지 않고, 서버가 이미 제공하는 현재 프레임 엔드포인트를 호출한다.
+  - 1순위: `GET /api/streams/{group_no}/{slot_no}.overlay.jpg`
+  - 2순위(overlay 라우트가 없거나 실패 시): `GET /api/streams/{group_no}/{slot_no}.jpg`
+- 컨테이너 내부에서 "자기 자신"을 호출하기 위해 아래 환경변수를 사용한다.
+  - `SELF_BASE_URL` (있으면 최우선, 예: `http://127.0.0.1:8001`)
+  - `SELF_HTTP_PORT` (없으면 8000, 기본 호출 주소는 `http://127.0.0.1:{SELF_HTTP_PORT}`)
+---
+
+## SMS 자동 발송 전역 설정 (검증 완료)
+
+### 개요
+- SMS 자동 발송은 DB 기반 전역 스위치로 제어한다.
+- 설정 키: `SMS_AUTO_ENABLED`
+  - `1` : 자동 발송 허용
+  - `0` : 자동 발송 차단
+
+### API
+- `GET /api/settings/sms-auto-enabled`
+- `PATCH /api/settings/sms-auto-enabled`
+  - body: `{ "enabled": true | false }`
+
+### 동작 규칙
+- AUTO(Level2) 발송은 아래 조건을 모두 만족해야 시도된다.
+  1. DB(`system_setting.SMS_AUTO_ENABLED`) = 1
+  2. 직원(`employees.sms_enabled`) = 1
+  3. 동일 event_id에 대해 AUTO 발송은 1회만 허용
+
+### 검증 결과
+- PATCH 호출 시 DB 값이 즉시 반영됨을 확인했다.
+- backend-dev 재기동 이후에도 값이 유지됨을 확인했다.
+- OFF 상태에서는 AUTO 발송이 시도되지 않으며 `{auto_enabled:false}` 응답을 반환한다.

@@ -1500,3 +1500,66 @@ curl -i http://localhost:5173/api/sms/templates
 curl -i http://localhost:5173/api/events/1/clip | head
 curl -I http://localhost:5173/api/events/1/clip
 ```
+
+
+## (추가) Streams JPG / Overlay JPG 동작 검증 (backend-dev:8001)
+
+아래는 **실제로 200(JPEG) 응답을 확인한 검증 명령**입니다.
+
+```bash
+# RAW 현재 프레임(추론 입력)
+curl -s -o /tmp/fr.jpg -w "%{http_code}\n" http://localhost:8001/api/streams/1/1.jpg
+file /tmp/fr.jpg
+
+# overlay 포함 1장(디버그/대표 이미지 저장용)
+curl -s -o /tmp/ov.jpg -w "%{http_code}\n" http://localhost:8001/api/streams/1/1.overlay.jpg
+file /tmp/ov.jpg
+```
+
+```bash
+# openapi에서 streams 라우트 노출 확인
+curl -s http://localhost:8001/openapi.json | rg -n '"/api/streams|/streams' | head -n 50
+```
+
+```bash
+# 코드 위치 빠른 확인(overlay 관련)
+rg -n "overlay\.jpg|overlay\.jpeg|overlay" backend/app | head -n 80
+```
+
+- 참고: `jq`가 없으면 `/api/debug/overlay/{group_no}/{slot_no}` JSON 출력 정리는 `python -m json.tool`로 대체할 수 있습니다.
+
+```bash
+curl -s http://localhost:8001/api/debug/overlay/1/1 | python -m json.tool | head -n 60
+```
+---
+
+## SMS 자동 발송 전역 스위치 검증
+
+```bash
+curl -s http://localhost:8001/api/settings/sms-auto-enabled
+
+curl -X PATCH http://localhost:8001/api/settings/sms-auto-enabled \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": false}'
+
+curl -s http://localhost:8001/api/settings/sms-auto-enabled
+```
+
+```bash
+docker compose exec -T db mysql --default-character-set=utf8mb4 -uroot -proot -e \
+"USE fire_db; SELECT * FROM system_setting WHERE `key`='SMS_AUTO_ENABLED'\G"
+```
+
+```bash
+docker compose exec -T backend-dev python - <<'PY'
+from app.db import get_conn
+from app.services.sms import auto_send_sms_level2
+
+conn = get_conn()
+try:
+    with conn.cursor() as cur:
+        print(auto_send_sms_level2(cur, event_id=1, reason="test"))
+finally:
+    conn.close()
+PY
+```

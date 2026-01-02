@@ -48,9 +48,9 @@ docker compose ps
 
 ### 삭제 정책 (중요)
 
-- CCTV 삭제 시 event가 참조하는 FK 때문에 삭제가 막히는 케이스가 있어  
-  DB FK를 `ON DELETE SET NULL`로 구성합니다.
-- 삭제된 CCTV를 참조하던 event는 `cctv_id = NULL`로 유지됩니다.
+- CCTV 삭제는 **슬롯 고정 정책**을 따릅니다.  
+  즉, **row를 실제로 DELETE 하지 않고**, `device_id/location/status` 등을 초기화하여 **빈 슬롯**으로 만듭니다.
+- 이렇게 해야 `cctv.id`가 고정되어, AI 이벤트/로그/파일 저장이 안정적으로 연결됩니다.
 
 ---
 
@@ -275,3 +275,138 @@ curl -I http://localhost:5173/api/events/1/clip
 
 ### 다음 작업(분리 진행)
 - CCTVView 실시간 화면에서 이벤트 발생 시 객체 박스(overlay) 표시 및 실시간 UI 반영 단계로 진행합니다.
+
+---
+
+## 2025-12-31 – Streams(.jpg/.overlay.jpg) + event_session snapshot 경로 확정 (Backend)
+
+### Streams (정합성/검증용 JPG 엔드포인트 노출)
+- AI 추론 입력용 RAW 스냅샷:
+  - `GET /api/streams/{group_no}/{slot_no}.jpg`
+- overlay가 그려진 스냅샷(검증/저장 입력용):
+  - `GET /api/streams/{group_no}/{slot_no}.overlay.jpg`
+- OpenAPI 기준으로 위 경로가 실제로 노출되는 것을 확인했습니다.
+
+(주의)
+- `.mjpg` 에서만 overlay가 “스트리밍 렌더링”되며,
+- `.jpg` 는 “추론 입력”이므로 overlay를 그리지 않습니다.
+
+### docker compose: videos 마운트 확정
+- 호스트 `./videos` → 컨테이너 `/app/videos` 로 고정 마운트되어야 합니다.
+- backend-dev(8001)는 소스 마운트(`/app/app`) + `--reload` 로 동작합니다.
+
+```bash
+docker compose exec backend-dev ls -la /app/videos | head
+docker compose exec backend-dev ls -la /app/videos/test.mp4
+```
+
+### event_session snapshot 저장 방식 확정(정합성)
+이벤트 최초 CREATE 직후 snapshot.jpg 저장은 아래 방식으로 고정합니다.
+
+- 과거 방식(정합성 깨짐): videos/{device_id}를 새로 열어서 임의 프레임 캡처
+- 확정 방식(정합성 유지): 서버가 제공하는 “현재 프레임 + overlay”를 그대로 사용
+  - `GET /api/streams/{group_no}/{slot_no}.overlay.jpg`
+
+이를 위해 compose 환경변수를 사용합니다.
+
+- `SELF_HTTP_PORT`
+  - backend(8000): `"8000"`
+  - backend-dev(8001): `"8001"`
+- 필요 시 `SELF_BASE_URL` 로 강제 가능(기본은 `http://127.0.0.1:{SELF_HTTP_PORT}`)
+
+### 검증 커맨드(재현)
+```bash
+# RAW jpg / overlay jpg 모두 200 확인
+curl -s -o /tmp/fr.jpg -w "%{http_code}\n" http://localhost:8001/api/streams/1/1.jpg
+file /tmp/fr.jpg
+
+curl -s -o /tmp/ov.jpg -w "%{http_code}\n" http://localhost:8001/api/streams/1/1.overlay.jpg
+file /tmp/ov.jpg
+
+# CCTV 슬롯 매핑 확인(그룹 1 기준 예시)
+curl -s "http://localhost:8001/api/cctv?group_no=1&limit=200"
+```
+
+### 상태 확인(디버그)
+- 서버 메모리 overlay cache 확인:
+  - `GET /api/debug/overlay/{group_no}/{slot_no}`
+
+```bash
+curl -s http://localhost:8001/api/debug/overlay/1/1
+```
+
+---
+
+## 2025-12-31 – AI → BE(backend-dev) E2E 확인 (Normalized box)
+
+AI 전송 스크립트로 backend-dev(8001) 기준 동작을 확인합니다.
+
+```bash
+python scripts/ai_send_event_normalized.py \
+  --api http://localhost:8001 \
+  --source-mode mjpeg \
+  --group-no 1 \
+  --slots "1" \
+  --weights weights/fire4.pt \
+  --imgsz 640 \
+  --conf 0.20 \
+  --every 1 \
+  --streak 1 \
+  --cooldown-sec 0 \
+  --fire-score-min 0.50 \
+  --smoke-score-min 0.50 \
+  --poll-sleep 0.05 \
+  --debug
+```
+
+---
+
+## 2026-01-01 – 다음 단계(확정된 순서)
+
+- 현재 상태: overlay / streams / snapshot 호출 기반까지 정상 검증
+- 다음 작업: **클립 저장 로직 구현(프로젝트의 마지막 단계로 남겨둔 단계)**  
+  - 완료 후 backend-dev(8001) → backend(8000) “이관 완료” 처리
+
+---
+
+## [2026-01-02] SMS 시스템 전환 및 직원 관리 정책 추가
+
+### SMS 시스템 전환 (중요 변경)
+
+- 기존 **Kakao 알림톡 기반 설계는 폐기**되었습니다.
+- 현재 알림 발송은 **SMS 단일 채널**을 기준으로 동작합니다.
+- 관련 테이블/코드:
+  - `kakao_template`, `kakao_send_log` : 과거 호환용으로 DB에 남아 있으나 신규 사용하지 않음
+  - 신규 기준: `employees.sms_enabled`, `system_setting.SMS_AUTO_ENABLED`
+
+### SMS 발송 정책 (확정)
+
+- 발송 대상:
+  - `employees.sms_enabled = 1` 인 직원만 발송 대상
+- 자동 발송:
+  - `system_setting` 테이블의 `SMS_AUTO_ENABLED` 값 기준
+  - FE에서는 **표시만** 하고, 실제 on/off 변경은 별도 설정 API를 통해 수행
+- 수동 발송:
+  - 동일 쿨다운 내 중복 요청은 Backend에서 차단
+
+### 직원 관리 UI 정책 (Frontend)
+
+- ProfileView 직원 목록:
+  - 발송 여부 토글은 **읽기 전용(표시용)**
+  - 직접 수정 불가
+- 직원 발송 여부 변경:
+  - **검색 → 직원 수정 모달(EditEmployeeModal)** 에서만 가능
+  - 토글 변경 시 즉시 `PATCH /api/employees/{id}` 호출
+- 직원 추가/수정/삭제는 모두 Backend API 기준으로 동기화됨
+
+---
+
+## 다음 단계
+
+- 현재 상태:
+  - SMS 자동/수동 정책
+  - 직원 발송 여부 연동
+  - Backend ↔ Frontend 데이터 정합성 확인 완료
+- 다음 작업:
+  - **클립 저장 로직 구현**
+  - backend-dev(8001) 검증 후 backend(8000) 이관

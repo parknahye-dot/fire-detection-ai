@@ -339,3 +339,85 @@ curl -I http://localhost:5173/api/events/1/clip
 
 - `curl -i .../clip | head` 실행 시 대용량 mp4 스트림 특성상 `curl: (23) Failure writing output to destination` 메시지는 출력 대상(터미널) 제한으로 인한 것으로, 서버 응답 자체(HTTP 200 OK)와는 무관합니다.
 - `HEAD` 요청이 200 OK이면 FE의 “클립 존재 여부 확인(head)” 로직 기준으로는 클립을 “존재”로 판단합니다.
+
+## 2025-12-31 검증 기록 (추가)
+
+### RAW / Overlay JPG 정상 응답 확인
+```bash
+curl -s -o /tmp/fr.jpg -w "%{http_code}\n" http://localhost:8001/api/streams/1/1.jpg
+file /tmp/fr.jpg
+
+curl -s -o /tmp/ov.jpg -w "%{http_code}\n" http://localhost:8001/api/streams/1/1.overlay.jpg
+file /tmp/ov.jpg
+```
+
+### OpenAPI 라우트 노출 확인
+```bash
+curl -s http://localhost:8001/openapi.json | rg -n '"/api/streams|/streams'
+```
+
+### 컨테이너 영상 마운트 확인
+```bash
+docker compose exec backend-dev ls -la /app/videos
+```
+
+### AI 전송기(normalized) 실행 확인
+```bash
+python scripts/ai_send_event_normalized.py   --api http://localhost:8001   --source-mode mjpeg   --group-no 1   --slots "8"   --weights weights/fire4.pt   --imgsz 640   --conf 0.20   --every 1   --streak 1   --cooldown-sec 0   --fire-score-min 0.35   --smoke-score-min 0.45   --poll-sleep 0.05   --debug
+```
+
+
+---
+
+## [2026-01-02] 직원 관리(ProfileView) ↔ BE 연동 검증 명령
+
+### 1) 직원 목록 조회
+```bash
+curl -s http://localhost:8001/api/employees
+```
+
+### 2) 직원 발송 여부 변경(sms_enabled)
+```bash
+curl -s -X PATCH http://localhost:8001/api/employees/1 \
+  -H "Content-Type: application/json" \
+  -d '{"sms_enabled": true}'
+```
+
+### 3) DB 직접 확인(출력 charset 포함)
+```bash
+# ⚠️ mysql CLI가 latin1로 떠서 한글이 ???로 보일 수 있음
+docker compose exec -T db mysql -uroot -proot -e \
+  "USE fire_db; SELECT id,name,phone_number,sms_enabled FROM employees ORDER BY id;"
+
+# ✅ utf8mb4로 지정하면 정상 출력
+docker compose exec -T db mysql --default-character-set=utf8mb4 -uroot -proot -e \
+  "USE fire_db; SELECT id,name,phone_number,sms_enabled FROM employees ORDER BY id;"
+```
+
+### 4) (참고) system_setting 저장/조회(sms-auto-enabled)
+```bash
+# 조회
+curl -s http://localhost:8001/api/settings/sms-auto-enabled
+
+# 저장
+curl -s -X PATCH http://localhost:8001/api/settings/sms-auto-enabled \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": false}'
+
+# DB 확인
+docker compose exec -T db mysql -uroot -proot -e \
+  "USE fire_db; SELECT * FROM system_setting WHERE \`key\`='SMS_AUTO_ENABLED'\G"
+```
+
+### 5) (참고) backend-dev 컨테이너에서 python heredoc 실행 시
+```bash
+# ❌ -T 없이 실행하면: the input device is not a TTY
+docker compose exec backend-dev python - <<'PY'
+print("hello")
+PY
+
+# ✅ -T 옵션으로 실행
+docker compose exec -T backend-dev python - <<'PY'
+print("hello")
+PY
+```

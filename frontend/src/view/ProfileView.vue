@@ -188,12 +188,71 @@
 </template>
 
 <script setup>
-import { reactive, ref } from "vue";
+import { reactive, ref, onMounted } from "vue";
 import AlertModal from "@/components/AlertModal.vue";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal.vue";
 import AddEmployeeModal from "@/components/AddEmployeeModal.vue";
 import SearchEmployeeModal from "@/components/SearchEmployeeModal.vue";
 import EditEmployeeModal from "@/components/EmployeeEditModal.vue";
+
+/* =========================
+   공용: phone format helpers
+========================= */
+const toDigits = (v) => String(v || "").replace(/\D/g, "");
+const fmtPhone = (digits) => {
+  const n = toDigits(digits);
+  if (n.length === 11) return `${n.slice(0, 3)}-${n.slice(3, 7)}-${n.slice(7)}`;
+  if (n.length === 10) return `${n.slice(0, 3)}-${n.slice(3, 6)}-${n.slice(6)}`;
+  return String(digits || "");
+};
+
+/* =========================
+   직원 API (BE 기준)
+   - GET  /api/employees
+   - POST /api/employees
+   - PATCH /api/employees/{id}  { sms_enabled: boolean, ... }
+   - DELETE /api/employees/{id}
+   ※ POST/DELETE는 프로젝트에 이미 있을 확률이 높지만,
+     만약 404면 BE 라우터가 아직 없는 겁니다(확실).
+========================= */
+const apiGetEmployees = async () => {
+  const res = await fetch("/api/employees");
+  const json = await res.json();
+  if (!json?.ok) throw new Error(json?.detail || "failed to fetch employees");
+  return json.data?.items || [];
+};
+
+const apiPatchEmployee = async (id, payload) => {
+  const res = await fetch(`/api/employees/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json();
+  if (!json?.ok) throw new Error(json?.detail || "failed to patch employee");
+  return json.data?.item;
+};
+
+const apiPostEmployee = async (payload) => {
+  const res = await fetch("/api/employees", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json();
+  if (!json?.ok) throw new Error(json?.detail || "failed to create employee");
+  return json.data?.item;
+};
+
+const apiDeleteEmployee = async (id) => {
+  const res = await fetch(`/api/employees/${id}`, { method: "DELETE" });
+  const json = await res.json().catch(() => null);
+
+  // 어떤 BE는 {"ok":true} 대신 204를 줄 수 있어서 처리
+  if (res.status === 204) return true;
+  if (!json?.ok) throw new Error(json?.detail || "failed to delete employee");
+  return true;
+};
 
 /* ================= 사용자 ================= */
 const user = reactive({
@@ -229,11 +288,10 @@ const phoneRegex = /^01[0-9]-\d{3,4}-\d{4}$/;
 const userPhoneError = ref("");
 
 const formatPhoneNumber = (v) => {
-  const n = v.replace(/\D/g, "").slice(0, 11);
+  const n = String(v || "").replace(/\D/g, "").slice(0, 11);
   if (n.length <= 3) return n;
   if (n.length <= 6) return `${n.slice(0, 3)}-${n.slice(3)}`;
-  if (n.length <= 10)
-    return `${n.slice(0, 3)}-${n.slice(3, 6)}-${n.slice(6)}`;
+  if (n.length <= 10) return `${n.slice(0, 3)}-${n.slice(3, 6)}-${n.slice(6)}`;
   return `${n.slice(0, 3)}-${n.slice(3, 7)}-${n.slice(7)}`;
 };
 
@@ -252,18 +310,44 @@ const handleSaveUser = () => {
   if (passwordErrors.password || passwordErrors.confirm) return;
   if (userPhoneError.value) return;
 
-  // 👉 API 연동 위치
+  // 👉 API 연동 위치 (이번 작업 범위 밖이면 그대로 두셔도 됩니다)
   showUserUpdateDone.value = true;
 };
 
-/* ================= 직원 ================= */
-const employees = reactive([
-  { id: 1, name: "박나혜", department: "인사팀", position: "회장", phone: "010-1234-5678", enabled: true, checked: false },
-  { id: 2, name: "배수현", department: "IT팀", position: "이사", phone: "010-9876-5432", enabled: false, checked: false },
-  { id: 3, name: "박주환", department: "관제센터", position: "수습", phone: "010-5555-6666", enabled: true, checked: false },
-]);
+/* ================= 직원 (서버 연동) =================
+   화면용 모델:
+   { id, name, department, position, phone, enabled, checked }
+   서버 모델:
+   { employee_id, name, phone_number, sms_enabled }
+==================================================== */
+const employees = reactive([]); // ✅ 더미 제거
 
-/* ================= 직원 관리 ================= */
+const hydrateEmployees = (items) => {
+  employees.splice(
+    0,
+    employees.length,
+    ...items.map((e) => ({
+      id: e.employee_id,
+      name: e.name,
+      department: "", // DB 없음(현재)
+      position: "",   // DB 없음(현재)
+      phone: fmtPhone(e.phone_number),
+      enabled: !!e.sms_enabled,
+      checked: false,
+    }))
+  );
+};
+
+const reloadEmployees = async () => {
+  const items = await apiGetEmployees();
+  hydrateEmployees(items);
+};
+
+onMounted(() => {
+  reloadEmployees().catch((e) => console.error(e));
+});
+
+/* ================= 직원 관리 (모달/알림) ================= */
 const showSearchEmployee = ref(false);
 const showAddEmployee = ref(false);
 const showAddDone = ref(false);
@@ -285,12 +369,38 @@ const openSearchEmployee = () => (showSearchEmployee.value = true);
 const openAddEmployee = () => (showAddEmployee.value = true);
 const closeAddEmployee = () => (showAddEmployee.value = false);
 
-const handleAddEmployee = (emp) => {
-  employees.push({ id: Date.now(), ...emp, enabled: true, checked: false });
-  closeAddEmployee();
-  showAddDone.value = true;
+/* ✅ 직원 추가: POST로 생성 후 목록 갱신 */
+const handleAddEmployee = async (emp) => {
+  try {
+    // AddEmployeeModal에서 emp가 어떤 키로 오든 방어적으로 처리
+    const name = (emp?.name || "").trim();
+    const phone = fmtPhone(emp?.phone || emp?.phone_number || "");
+    const phoneDigits = toDigits(phone);
+
+    if (!name) throw new Error("이름이 비었습니다.");
+    if (!phoneDigits) throw new Error("연락처가 비었습니다.");
+
+    // 서버는 phone_number가 digits로 저장되는 상태라 digits로 보냅니다.
+    // enabled는 정책상 신규는 true로 시작(원하면 변경 가능)
+    const payload = {
+      name,
+      phone_number: phoneDigits,
+      sms_enabled: true,
+    };
+
+    await apiPostEmployee(payload);
+
+    await reloadEmployees();
+    closeAddEmployee();
+    showAddDone.value = true;
+  } catch (e) {
+    console.error(e);
+    // 기존 AlertModal 재활용하고 싶으면 하나 더 띄우셔도 됩니다.
+    alert(e?.message || "직원 추가 실패");
+  }
 };
 
+/* ✅ 삭제 확인: 체크된 게 없으면 막기 */
 const confirmDelete = () => {
   if (!employees.some((e) => e.checked)) {
     showSelectError.value = true;
@@ -299,28 +409,66 @@ const confirmDelete = () => {
   showDeleteConfirm.value = true;
 };
 
-const deleteCheckedEmployees = () => {
-  for (let i = employees.length - 1; i >= 0; i--) {
-    if (employees[i].checked) employees.splice(i, 1);
+/* ✅ 직원 삭제: DELETE 호출 후 목록 갱신 */
+const deleteCheckedEmployees = async () => {
+  try {
+    const ids = employees.filter((e) => e.checked).map((e) => e.id);
+    for (const id of ids) {
+      await apiDeleteEmployee(id);
+    }
+    await reloadEmployees();
+    showDeleteConfirm.value = false;
+    showDeleteDone.value = true;
+  } catch (e) {
+    console.error(e);
+    alert(e?.message || "직원 삭제 실패");
   }
-  showDeleteConfirm.value = false;
-  showDeleteDone.value = true;
 };
 
+/* ✅ 검색 모달에서 수정 눌렀을 때: 선택 1명 편집 모달로 */
 const openEditEmployee = (emp) => {
   Object.assign(selectedEmployee, emp);
   showSearchEmployee.value = false;
   showEditEmployee.value = true;
 };
 
-const applyUpdate = (updated) => {
-  const target = employees.find((e) => e.id === updated.id);
-  if (target) Object.assign(target, updated);
-  showEditEmployee.value = false;
+/* ✅ 직원 수정: 여기서만 토글(enabled) 변경이 발생 (요구사항) */
+const applyUpdate = async (updated) => {
+  try {
+    // updated: { id, name, phone, enabled, ... }
+    const id = updated?.id;
+    const name = (updated?.name || "").trim();
+    const phoneDigits = toDigits(updated?.phone);
+
+    if (!id) throw new Error("id가 없습니다.");
+    if (!name) throw new Error("이름이 비었습니다.");
+    if (!phoneDigits) throw new Error("연락처가 비었습니다.");
+
+    // 핵심: enabled -> sms_enabled
+    const payload = {
+      name,
+      phone_number: phoneDigits,
+      sms_enabled: !!updated.enabled,
+    };
+
+    const item = await apiPatchEmployee(id, payload);
+
+    // 로컬 즉시 반영(또는 reloadEmployees로 통일해도 됩니다)
+    const target = employees.find((e) => e.id === id);
+    if (target) {
+      target.name = item.name;
+      target.phone = fmtPhone(item.phone_number);
+      target.enabled = !!item.sms_enabled;
+      target.checked = false;
+    }
+
+    showEditEmployee.value = false;
+  } catch (e) {
+    console.error(e);
+    alert(e?.message || "직원 수정 실패");
+  }
 };
 </script>
-
-
 
 <style scoped>
 /* ================= GLOBAL RESET ================= */

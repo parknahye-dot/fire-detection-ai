@@ -46,10 +46,18 @@
             </button>
           </div>
 
-          <!-- ✅ 에러 공간 고정 -->
           <p class="phone-error">
             {{ errors.phone }}
           </p>
+        </div>
+
+        <!-- ✅ 발송 여부 (수정 가능) -->
+        <div class="form-row switch-row">
+          <label>경고 메세지 수신 여부</label>
+          <label class="switch">
+            <input type="checkbox" v-model="form.enabled" />
+            <span class="slider"></span>
+          </label>
         </div>
       </div>
 
@@ -66,7 +74,14 @@
 </template>
 
 <script setup>
-import { reactive, ref, watch, computed, onMounted, onBeforeUnmount } from "vue";
+import {
+  reactive,
+  ref,
+  watch,
+  computed,
+  onMounted,
+  onBeforeUnmount,
+} from "vue";
 
 const props = defineProps({
   employee: {
@@ -77,65 +92,77 @@ const props = defineProps({
 
 const emit = defineEmits(["save", "close"]);
 
-/* 🔥 임시 중복 데이터 */
-const existingPhones = ["010-1111-2222", "010-3333-4444"];
+// ✅ 전화번호는 FE에서 포맷, BE로는 digits-only로 보냄
 const phoneRegex = /^01[0-9]-\d{3,4}-\d{4}$/;
 
 const form = reactive({
+  // ✅ id / employee_id 둘 다 흡수 가능하게
   id: null,
+  employee_id: null,
+
   name: "",
   department: "",
   position: "",
   phone: "",
+  enabled: false, // UI용 (sms_enabled 매핑)
 });
 
 const error = ref("");
 const errors = reactive({ phone: "" });
 const isPhoneChecked = ref(false);
 const originalPhone = ref("");
-const phoneCheckedByEnter = ref(false); // 🔥 핵심 상태
+const phoneCheckedByEnter = ref(false);
 
-/* ================= 초기 동기화 ================= */
+const isPhoneValid = computed(() => phoneRegex.test(form.phone));
+
+const digitsOnly = (v) => String(v || "").replace(/\D/g, "");
+
+const formatPhoneNumber = (v) => {
+  const n = digitsOnly(v).slice(0, 11);
+  if (n.length <= 3) return n;
+  if (n.length <= 6) return `${n.slice(0, 3)}-${n.slice(3)}`;
+  if (n.length <= 10) return `${n.slice(0, 3)}-${n.slice(3, 6)}-${n.slice(6)}`;
+  return `${n.slice(0, 3)}-${n.slice(3, 7)}-${n.slice(7)}`;
+};
+
 watch(
   () => props.employee,
   (emp) => {
     if (!emp) return;
 
-    Object.assign(form, emp);
-    originalPhone.value = emp.phone || "";
+    // ✅ 어떤 키로 오든 안전하게 매핑
+    form.id = emp.id ?? emp.employee_id ?? null;
+    form.employee_id = emp.employee_id ?? emp.id ?? null;
 
-    isPhoneChecked.value = true;          // 기존 번호는 통과
-    phoneCheckedByEnter.value = false;   // 엔터 흐름 초기화
+    form.name = emp.name ?? "";
+    form.department = emp.department ?? "";
+    form.position = emp.position ?? "";
+
+    // emp.phone(010-1234-5678) 또는 emp.phone_number(01012345678) 둘 다 처리
+    const p = emp.phone ?? emp.phone_number ?? "";
+    form.phone = formatPhoneNumber(p);
+
+    // enabled / sms_enabled 둘 다 흡수
+    form.enabled = typeof emp.sms_enabled !== "undefined" ? !!emp.sms_enabled : !!emp.enabled;
+
+    originalPhone.value = form.phone;
+
+    isPhoneChecked.value = true;
+    phoneCheckedByEnter.value = false;
     errors.phone = "";
     error.value = "";
   },
   { immediate: true }
 );
 
-/* ================= 전화번호 ================= */
-const isPhoneValid = computed(() => phoneRegex.test(form.phone));
-
-const formatPhoneNumber = (v) => {
-  const n = v.replace(/\D/g, "").slice(0, 11);
-  if (n.length <= 3) return n;
-  if (n.length <= 6) return `${n.slice(0, 3)}-${n.slice(3)}`;
-  if (n.length <= 10)
-    return `${n.slice(0, 3)}-${n.slice(3, 6)}-${n.slice(6)}`;
-  return `${n.slice(0, 3)}-${n.slice(3, 7)}-${n.slice(7)}`;
-};
-
 const onPhoneInput = (e) => {
   form.phone = formatPhoneNumber(e.target.value);
-
-  // 번호 바뀌면 다시 확인 필요
   isPhoneChecked.value = form.phone === originalPhone.value;
   phoneCheckedByEnter.value = false;
   errors.phone = "";
 };
 
-/* ================= 연락처 input에서 Enter ================= */
 const onPhoneEnter = () => {
-  // ✅ 이미 한번 통과했으면 → 저장
   if (phoneCheckedByEnter.value) {
     handleSave();
     return;
@@ -151,54 +178,86 @@ const onPhoneEnter = () => {
     return;
   }
 
-  checkDuplicatePhone();
-};
-
-/* ================= 중복확인 ================= */
-const checkDuplicatePhone = () => {
-  if (
-    form.phone !== originalPhone.value &&
-    existingPhones.includes(form.phone)
-  ) {
-    errors.phone = "이미 등록된 연락처입니다.";
-    isPhoneChecked.value = false;
-    phoneCheckedByEnter.value = false;
-    return;
-  }
-
-  // ✅ 성공
+  // ✅ 기존 중복확인 UI는 유지하되, 실데이터 기준은 BE(409)로 판단
   isPhoneChecked.value = true;
   phoneCheckedByEnter.value = true;
   errors.phone = "";
 };
 
-/* ================= 저장 ================= */
-const handleSave = () => {
+const handleSave = async () => {
+  error.value = "";
+
   if (!form.name.trim()) {
     error.value = "이름을 입력하세요.";
     return;
   }
 
-  if (!isPhoneChecked.value) {
-    errors.phone = "연락처 중복확인을 해주세요.";
+  if (!form.phone) {
+    errors.phone = "연락처를 입력하세요.";
     return;
   }
 
-  emit("save", { ...form });
+  if (!isPhoneValid.value) {
+    errors.phone = "전화번호 형식이 올바르지 않습니다.";
+    return;
+  }
+
+  const id = form.id ?? form.employee_id;
+  if (!id) {
+    error.value = "직원 ID가 없습니다. (데이터 매핑 확인 필요)";
+    return;
+  }
+
+  try {
+    const res = await fetch(`/api/employees/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: form.name,
+        phone_number: digitsOnly(form.phone), // ✅ digits-only
+        sms_enabled: !!form.enabled,          // ✅ DB필드에 맞춤
+      }),
+    });
+
+    const json = await res.json();
+
+    if (!res.ok) {
+      const detail = json?.detail;
+      if (res.status === 409) {
+        errors.phone = "이미 등록된 연락처입니다.";
+        return;
+      }
+      error.value =
+        typeof detail === "string"
+          ? detail
+          : (detail?.message || "저장 실패");
+      return;
+    }
+
+    const item = json?.data?.item;
+    // ✅ 부모(ProfileView)의 applyUpdate가 바로 반영 가능하게 형태 맞춤
+    emit("save", {
+      id: item?.employee_id ?? id,
+      name: item?.name ?? form.name,
+      phone: formatPhoneNumber(item?.phone_number ?? form.phone), // 화면은 하이픈 포맷
+      enabled: !!(item?.sms_enabled ?? form.enabled),
+      department: form.department || "",
+      position: form.position || "",
+      checked: false,
+    });
+  } catch (e) {
+    error.value = String(e);
+  }
 };
 
 const handleClose = () => emit("close");
 
-/* ================= 전역 Enter / Esc ================= */
 const handleKeydown = (e) => {
   if (e.key === "Escape") {
     handleClose();
     return;
   }
-
-  // 🔥 연락처 input이면 여기서 저장 금지
   if (e.key === "Enter" && e.target?.type === "tel") return;
-
   if (e.key === "Enter") {
     e.preventDefault();
     handleSave();
@@ -206,9 +265,7 @@ const handleKeydown = (e) => {
 };
 
 onMounted(() => window.addEventListener("keydown", handleKeydown));
-onBeforeUnmount(() =>
-  window.removeEventListener("keydown", handleKeydown)
-);
+onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
 </script>
 
 
@@ -339,10 +396,62 @@ onBeforeUnmount(() =>
 .id-check-btn:disabled {
   opacity: 0.4;
 }
+
 .phone-error {
-  min-height: 14px;          /* ⭐ 레이아웃 고정 */
+  min-height: 14px;
   margin-top: 4px;
   font-size: 12px;
   color: #ef4444;
 }
+
+/* ✅ 여기부터 수정 */
+.switch-row {
+  display: flex;
+  flex-direction: column; /* ← 위 라벨 / 아래 스위치 */
+  align-items: flex-start; /* ← 왼쪽 정렬 */
+  gap: 6px;
+}
+
+.switch {
+  position: relative;
+  width: 36px;
+  height: 18px;
+}
+/* ✅ 여기까지 수정 */
+
+.switch input {
+  display: none;
+}
+
+.slider {
+  position: absolute;
+  inset: 0;
+  background: #ccc;
+  border-radius: 999px;
+  transition: background 0.2s;
+}
+
+.slider::before {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  top: 2px;
+  left: 2px;
+  background: #fff;
+  border-radius: 50%;
+  transition: transform 0.2s;
+}
+
+.switch input:checked + .slider {
+  background: #22c55e;
+}
+
+.switch input:checked + .slider::before {
+  transform: translateX(18px);
+}
+.phone-row {
+  margin-bottom: -16px; /* ⭐ 핵심 */
+}
+
 </style>

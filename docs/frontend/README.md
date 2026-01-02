@@ -132,3 +132,28 @@ npm run dev
 
 - ChartView는 이벤트 목록/상세/로그 조회, 스냅샷/클립 표시, SMS 템플릿 편집(저장 시 BE 반영)까지 연결된 상태입니다.
 - 스냅샷/클립은 파일이 존재하는 이벤트에 대해서만 표시됩니다(meta-only 이벤트는 미표시가 정상).
+
+## Snapshot 이미지 정책 (추가)
+
+- 이벤트 대표 이미지는 **이벤트 발생 시점의 현재 프레임**을 기준으로 저장된다.
+- Backend는 아래 스트림 API를 사용한다.
+  - `/api/streams/{group_no}/{slot_no}.overlay.jpg`
+  - `/api/streams/{group_no}/{slot_no}.jpg`
+- Docker Compose에서 `./videos` → 컨테이너 `/app/videos` 마운트 기준으로
+  DB의 `device_id`(파일명)와 스트림이 매핑된다.
+
+
+---
+
+## 2026-01-02 – ProfileView(직원 관리) BE 연동 메모
+
+- 직원 목록:
+  - `GET /api/employees`로 조회하여 ProfileView “직원 경고 발송 목록”에 표시합니다.
+  - 응답 필드 매핑: `employee_id → id`, `sms_enabled → enabled`, `phone_number → phone(표시용 포맷)`
+- 직원 수정:
+  - 수정 모달에서 저장 시 `PATCH /api/employees/{id}` 호출로 `name / phone_number / sms_enabled`를 반영합니다.
+  - 목록에서 스위치는 비활성(disabled)로 두고, 모달에서만 변경하는 방식으로 UX를 통일합니다.
+- DB 한글 표시 주의:
+  - MySQL CLI 기본 charset이 `latin1`이면 조회 결과가 `???`로 보일 수 있습니다.
+  - `mysql --default-character-set=utf8mb4`로 실행하면 정상 출력됩니다(데이터 손상 아님).
+

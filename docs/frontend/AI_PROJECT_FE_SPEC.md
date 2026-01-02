@@ -239,3 +239,40 @@
 - `{time}` : 첫 감지 시간
 - `{severity}` : 경고 단계(경고/화재)
 - `{cctv_name}` : 카메라 이름
+
+## 2025-12-31 작업 내역 (추가)
+
+### 스냅샷/오버레이 정합성 변경
+- 이벤트 CREATE 시 대표 이미지(snapshot.jpg)는 기존처럼 videos/{device_id}를 다시 열어 프레임을 추출하지 않는다.
+- 서버가 이미 제공하는 **현재 프레임**을 그대로 저장한다.
+  - 우선 경로: `/api/streams/{group_no}/{slot_no}.overlay.jpg`
+  - 폴백 경로: `/api/streams/{group_no}/{slot_no}.jpg`
+- 목적:
+  - 실시간 화면과 이벤트 상세 이미지 불일치 문제 제거
+  - 오버레이(박스) 기준 이미지 보장
+
+
+---
+
+## [2026-01-02] FE(ProfileView) 직원 관리 ↔ BE(DB) 연동 진행 기록
+
+### 적용된 파일
+- `frontend/src/view/ProfileView.vue`
+  - 마운트 시 직원 목록을 `/api/employees`로 조회하여 화면에 반영
+  - `sms_enabled` → `enabled` 매핑
+  - `phone_number(숫자)` → 화면 표시용 하이픈 포맷 적용
+- `frontend/src/components/EmployeeEditModal.vue`
+  - 저장 시 `/api/employees/{id}` PATCH 호출
+  - 응답 `data.item`으로 ProfileView 목록 갱신(emit)
+
+### 검증 결과(실행 로그)
+- 직원 목록 조회:
+  - `curl -s http://localhost:8001/api/employees` 응답 정상
+- 직원 발송 여부 변경:
+  - `curl -s -X PATCH http://localhost:8001/api/employees/1 -H "Content-Type: application/json" -d '{"sms_enabled": true}'` → DB 반영 확인
+- DB 조회 출력 `???` 문제:
+  - `mysql --default-character-set=utf8mb4` 옵션으로 정상 출력 확인(클라이언트 charset 문제)
+
+### 주의(현재 단계)
+- 직원 추가/삭제 UI는 아직 더미/로컬 로직이 남아있을 수 있으니,
+  “목록 조회/수정 저장”만 BE 연동 완료로 간주합니다.

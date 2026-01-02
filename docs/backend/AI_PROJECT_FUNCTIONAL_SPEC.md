@@ -327,6 +327,11 @@
   - 12칸(4×3) 1연결 MJPEG
   - slot별 overlay 표시(서버 렌더링)
 - `GET /api/streams/{group_no}/{slot_no}.mjpg`
+- `GET /api/streams/{group_no}/{slot_no}.jpg`
+  - AI 추론 입력용 "현재 화면 1장(RAW)"
+  - 서버는 `.jpg`에는 overlay를 절대 그리지 않는다.
+- `GET /api/streams/{group_no}/{slot_no}.overlay.jpg`
+  - 디버그/검증/대표 이미지 저장용 "현재 프레임 + overlay 1장"
   - 단일 슬롯 MJPEG
   - overlay 표시(서버 렌더링)
 

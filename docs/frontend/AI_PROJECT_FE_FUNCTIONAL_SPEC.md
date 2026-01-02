@@ -272,3 +272,38 @@ Frontend 문서는 다음 3종으로 관리합니다.
 
 - ChartView는 FE 기능 범위(이벤트 조회/표시, 템플릿 편집 UI 제공)에 따라 구현 및 검증이 완료되었습니다.
 - 본 문서의 개념(고정)은 변경하지 않으며, 구현 검증 사실만 누적 기록합니다.
+
+
+---
+
+## [2026-01-02] ProfileView(직원 관리) ↔ BE 연동 반영
+
+아래 내용은 **기능 개념 변경이 아니라**, 현재 구현에서 확인된 **연동/검증 사항**을 누적 기록합니다.
+
+### 1) 직원 목록 조회 (GET /api/employees)
+- FE(ProfileView)는 초기 마운트 시 `/api/employees`를 호출하여 직원 목록을 로딩합니다.
+- 응답 스키마(검증):
+  - `employee_id`, `name`, `phone_number`, `sms_enabled`
+- FE 매핑:
+  - `id = employee_id`
+  - `phone = phone_number` (화면 표시용으로 하이픈 포맷 적용)
+  - `enabled = !!sms_enabled`
+
+### 2) 직원 수정 저장 (PATCH /api/employees/{id})
+- 직원 수정 모달(EmployeeEditModal)에서 저장 시 PATCH를 호출합니다.
+- 전송 필드:
+  - `name`
+  - `phone_number` (화면에서 입력된 번호를 digits로 변환 후 전송하는 방식 권장)
+  - `sms_enabled` (UI 토글 → bool)
+- 응답의 `data.item`을 기준으로 ProfileView 리스트를 갱신합니다.
+
+### 3) 발송 여부 UI 정책(현재 구현)
+- 테이블의 스위치는 클릭을 막고(disabled) **상세 수정 모달에서만** `sms_enabled`를 변경합니다.
+- 이유: 목록 행에서 즉시 토글하면(자동 PATCH) 실수/연타/상태 불일치가 잦고,
+  "수정"이라는 명시적 액션(모달 저장)으로 통일하는 편이 안전합니다.
+
+### 4) DB/CLI 출력 인코딩 이슈(참고)
+- DB에 저장된 한글은 정상이나, `mysql` CLI의 `character_set_client/results`가 `latin1`이면 조회 출력이 `???`로 보일 수 있습니다.
+- 아래처럼 실행하면 정상 출력이 확인됩니다(데이터가 깨진 것이 아니라 **클라이언트 출력 문제**).
+  - `mysql --default-character-set=utf8mb4 ...`
+

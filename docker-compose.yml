@@ -30,20 +30,21 @@ services:
       DB_PASSWORD: root
       DB_NAME: fire_db
 
-      # ===== SMS 안전 기본값(없으면 이 값으로 동작) =====
       SMS_PROVIDER: "stub"
       SMS_REAL_ENABLED: "0"
       SMS_DRY_RUN_DEFAULT: "1"
       SMS_AUTO_ENABLED: "1"
 
-      # ===== 이벤트 세션 종료 기준(초) =====
       EVENT_END_HOLD_SEC: "10"
-
-      # ===== 파일 저장 루트(컨테이너) =====
       DATA_ROOT: "/data"
+
+      # ✅ 스냅샷: 컨테이너가 자기 자신(backend:8000)으로 overlay.jpg 호출
+      SELF_HTTP_PORT: "8000"
+      SELF_BASE_URL: "http://127.0.0.1:8000"
+
     volumes:
       - ./data:/data
-      - ./videos:/app/videos:ro   # ✅ 추가: WSL videos를 컨테이너 /app/videos로 고정 마운트
+      - ./videos:/app/videos:ro
     depends_on:
       db:
         condition: service_healthy
@@ -65,17 +66,18 @@ services:
       DB_PASSWORD: root
       DB_NAME: fire_db
 
-      # ===== SMS 안전 기본값(없으면 이 값으로 동작) =====
       SMS_PROVIDER: "stub"
       SMS_REAL_ENABLED: "0"
       SMS_DRY_RUN_DEFAULT: "1"
       SMS_AUTO_ENABLED: "1"
 
-      # ===== 이벤트 세션 종료 기준(초) =====
       EVENT_END_HOLD_SEC: "10"
-
-      # ===== 파일 저장 루트(컨테이너) =====
       DATA_ROOT: "/data"
+
+      # ✅ 스냅샷: 컨테이너가 자기 자신(backend-dev:8001)으로 overlay.jpg 호출
+      SELF_HTTP_PORT: "8001"
+      SELF_BASE_URL: "http://127.0.0.1:8001"
+
     volumes:
       - ./backend/app:/app/app
       - ./data:/data

@@ -2,12 +2,13 @@
 import os
 import time
 import threading
-from dataclasses import dataclass
-from typing import Dict, Generator, Optional, List, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, Generator, Optional, List
+import math
 
 import cv2
-from fastapi import APIRouter
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse, Response
 
 from app.db import get_conn  # ✅ device_id 조회용 (cctv 매핑)
 from app.services.event_session import get_overlay_boxes  # ✅ overlay boxes는 세션 서비스에서 읽음
@@ -91,7 +92,6 @@ def _video_path_from_db(group_no: int, slot_no: int) -> Optional[str]:
 
 
 def _is_normalized_coord(v: float) -> bool:
-    # 아주 단순한 휴리스틱: 0~1.5 범위면 normalized 가능성으로 간주
     return 0.0 <= v <= 1.5
 
 
@@ -100,7 +100,7 @@ def _draw_boxes_inplace(frame, boxes: List[dict]) -> None:
     ✅ frame 위에 boxes를 그립니다. (LABEL ONLY)
     - boxes 좌표가 normalized(0~1)이면 frame 크기에 맞춰 스케일
     - boxes 좌표가 pixel이면 그대로 사용
-    - ✅ 텍스트는 label(FIRE/SMOKE 등)만 표시 (score/confidence 표시 제거)
+    - ✅ 텍스트는 label(FIRE/SMOKE 등)만 표시
     """
     if frame is None or not boxes:
         return
@@ -133,7 +133,6 @@ def _draw_boxes_inplace(frame, boxes: List[dict]) -> None:
             px2 = int(x2)
             py2 = int(y2)
 
-        # clamp
         px1 = max(0, min(px1, w - 1))
         px2 = max(0, min(px2, w - 1))
         py1 = max(0, min(py1, h - 1))
@@ -143,10 +142,8 @@ def _draw_boxes_inplace(frame, boxes: List[dict]) -> None:
 
         label = (b.get("label") or "").strip()
 
-        # 박스 (빨강)
         cv2.rectangle(frame, (px1, py1), (px2, py2), (0, 0, 255), 2)
 
-        # ✅ 텍스트는 label만
         if label:
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
             bx1 = px1
@@ -232,15 +229,18 @@ class FrameSupplier(BaseSupplier):
     """
     path: str
     fps: float = 10.0
-    _lock: threading.Lock = threading.Lock()
+
+    # ✅ (중요) 인스턴스별로 각각 생성되도록 default_factory 사용
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
     _frame = None
     _stop: bool = False
     _thread: Optional[threading.Thread] = None
     _opened_ok: bool = False
 
     def start(self):
-        ifu = self._thread and self._thread.is_alive()
-        if Ru := (self._thread and self._thread.is_alive()):
+        # ✅ (중요) 이미 돌고 있으면 그냥 리턴
+        if self._thread and self._thread.is_alive():
             return
 
         cap = cv2.VideoCapture(self.path)
@@ -303,173 +303,141 @@ def _get_supplier(path: str) -> FrameSupplier:
 
 
 # -----------------------------
-# ✅ Mosaic Supplier (그리드 1연결)
+# ✅ JPG snapshot helpers
 # -----------------------------
-@dataclass
-class MosaicSupplier(BaseSupplier):
-    group_no: int
-    out_w: int = 1280
-    out_h: int = 720
-    fps: float = 5.0
-    _lock: threading.Lock = threading.Lock()
-    _frame = None
-    _stop: bool = False
-    _thread: Optional[threading.Thread] = None
-
-    def start(self):
-        if self._thread and self._thread.is_alive():
-            return
-
-        tile_cols = 4
-        tile_rows = 3
-        tile_w = self.out_w // tile_cols
-        tile_h = self.out_h // tile_rows
-
-        def run():
-            import numpy as np
-
-            no_sig_gen = _iter_no_signal(tile_w, tile_h)
-
-            while not self._stop:
-                canvas = np.zeros((self.out_h, self.out_w, 3), dtype=np.uint8)
-
-                for slot in range(1, SLOTS_PER_GROUP + 1):
-                    r = (slot - 1) // tile_cols
-                    c = (slot - 1) % tile_cols
-                    x0 = c * tile_w
-                    y0 = r * tile_h
-
-                    path = _video_path_from_db(self.group_no, slot)
-                    frm = None
-                    if path:
-                        sup = _get_supplier(path)
-                        frm = sup.get_frame()
-
-                    if frm is None:
-                        tile = next(no_sig_gen)
-                    else:
-                        # ✅ overlay boxes: in-memory cache에서 읽음
-                        boxes = get_overlay_boxes(self.group_no, slot)
-                        try:
-                            frm2 = frm.copy()
-                            _draw_boxes_inplace(frm2, boxes)
-                            tile = cv2.resize(frm2, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-                        except Exception:
-                            try:
-                                tile = cv2.resize(frm, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-                            except Exception:
-                                tile = next(no_sig_gen)
-
-                    canvas[y0:y0 + tile_h, x0:x0 + tile_w] = tile
-
-                with self._lock:
-                    self._frame = canvas
-
-                time.sleep(1.0 / self.fps)
-
-        self._stop = False
-        self._thread = threading.Thread(target=run, daemon=True)
-        self._thread.start()
-
-    def get_frame(self):
-        with self._lock:
-            return self._frame
-
-    def stop(self):
-        self._stop = True
+def _encode_jpg(frame, *, quality: int = 80) -> bytes:
+    if frame is None:
+        raise HTTPException(status_code=404, detail="no frame yet")
+    ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        raise HTTPException(status_code=500, detail="jpeg encode failed")
+    return buf.tobytes()
 
 
-# ✅ 전역 캐시: group별 MosaicSupplier 1개
-_MOSAIC: Dict[int, MosaicSupplier] = {}
-_MOSAIC_LOCK = threading.Lock()
-
-
-def _get_mosaic(group_no: int) -> MosaicSupplier:
-    with _MOSAIC_LOCK:
-        ms = _MOSAIC.get(group_no)
-        if ms is None:
-            ms = MosaicSupplier(group_no=group_no, fps=5.0, out_w=1280, out_h=720)
-            _MOSAIC[group_no] = ms
-        ms.start()
-        return ms
-
-
-# -----------------------------
-# Routes
-# -----------------------------
-@router.get("/{group_no}/mosaic.mjpg")
-def stream_mosaic(group_no: int):
-    """
-    ✅ 그리드용(권장): 12칸을 1개의 MJPEG로 제공
-    - DB 기반으로 slot별 device_id(파일명) 조회
-    - ✅ overlay는 event_session in-memory cache 기준
-    """
-    if group_no < 1 or group_no > 16:
-        ms = MosaicSupplier(group_no=0, fps=5.0, out_w=1280, out_h=720)
-        ms.start()
-        return StreamingResponse(
-            _mjpeg_from_frames(ms, fps=5.0, out_w=1280, out_h=720, jpeg_quality=70),
-            media_type="multipart/x-mixed-replace; boundary=frame",
-        )
-
-    ms = _get_mosaic(group_no)
+def _nosignal_stream(*, out_w: int, out_h: int, fps: float = 5.0, jpeg_quality: int = 70) -> StreamingResponse:
+    sup = FrameSupplier(path="__nosignal__")
+    sup._opened_ok = False
     return StreamingResponse(
-        _mjpeg_from_frames(ms, fps=ms.fps, out_w=1280, out_h=720, jpeg_quality=70),
+        _mjpeg_from_frames(sup, fps=fps, out_w=out_w, out_h=out_h, jpeg_quality=jpeg_quality),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
 
 
-@router.get("/{group_no}/{slot_no}.mjpg")
-def stream_mjpg(group_no: int, slot_no: int):
-    """
-    ✅ 개별 스트림 (상세/확대용)
-    - DB 기반으로 해당 슬롯의 device_id(파일명) 조회
-    - 없으면 NO SIGNAL
-    - ✅ overlay는 event_session in-memory cache 기준
-    """
-    if group_no < 1 or group_no > 16 or slot_no < 1 or slot_no > SLOTS_PER_GROUP:
-        sup = FrameSupplier(path="__nosignal__")
-        sup._opened_ok = False
-        return StreamingResponse(
-            _mjpeg_from_frames(sup, fps=5.0, out_w=640, out_h=360, jpeg_quality=70),
-            media_type="multipart/x-mixed-replace; boundary=frame",
-        )
+# -----------------------------
+# ✅ Mosaic helpers (12칸 1연결)
+# -----------------------------
+def _nosignal_frame(width: int, height: int):
+    import numpy as np
 
+    img = np.zeros((height, width, 3), dtype=np.uint8)
+    cv2.putText(
+        img,
+        "NO SIGNAL",
+        (max(10, width // 8), height // 2),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        1.0,
+        (255, 255, 255),
+        2,
+    )
+    return img
+
+
+def _get_tile_frame(group_no: int, slot_no: int):
+    """
+    slot의 현재 프레임을 가져온다.
+    - DB 매핑 없거나 프레임이 없으면 NO SIGNAL 프레임을 반환
+    """
     path = _video_path_from_db(group_no, slot_no)
     if not path:
-        sup = FrameSupplier(path="__nosignal__")
-        sup._opened_ok = False
-        return StreamingResponse(
-            _mjpeg_from_frames(sup, fps=5.0, out_w=640, out_h=360, jpeg_quality=70),
-            media_type="multipart/x-mixed-replace; boundary=frame",
-        )
+        return _nosignal_frame(640, 360)
 
-    supplier = _get_supplier(path)
+    sup = _get_supplier(path)
+    frm = sup.get_frame()
+    if frm is None:
+        return _nosignal_frame(640, 360)
+
+    # ✅ overlay는 서버에서 그려서 송출
+    boxes = get_overlay_boxes(group_no, slot_no)
+    try:
+        out = frm.copy()
+        _draw_boxes_inplace(out, boxes)
+        return out
+    except Exception:
+        return frm
+
+    # --- DEBUG HEADERS (원인 확정용) ---
+    hdr = {
+        "X-Overlay-Boxes": str(len(boxes)),
+        "X-Overlay-PID": str(os.getpid()),
+        "X-Overlay-Group": str(group_no),
+        "X-Overlay-Slot": str(slot_no),
+    }
+
+    if boxes:
+        b0 = boxes[0] or {}
+        hdr["X-Overlay-B0"] = f'{b0.get("x1")},{b0.get("y1")},{b0.get("x2")},{b0.get("y2")}'
+        hdr["X-Overlay-B0-L"] = str(b0.get("label"))
+        hdr["X-Overlay-B0-S"] = str(b0.get("score"))
+
+    # boxes가 있는데도 픽셀이 안 바뀌는 케이스를 확정하기 위해,
+    # boxes가 1개라도 있으면 좌상단에 아주 작은 점을 찍어 "무조건 픽셀 변화"를 만들겠습니다.
+    # (overlay.jpg는 디버그/표시용이므로 이 처리로 시스템이 꼬이지 않습니다)
+    try:
+        if boxes:
+            base[2:8, 2:8] = (0, 0, 255)
+    except Exception:
+        pass
+
+
+
+def _build_mosaic_frame(group_no: int, *, tile_w: int, tile_h: int):
+    """
+    4x3(=12) mosaic 프레임을 만든다.
+    - 각 타일은 (tile_w x tile_h)로 리사이즈 후 합성
+    """
+    import numpy as np
+
+    tiles = []
+    for slot in range(1, SLOTS_PER_GROUP + 1):
+        frm = _get_tile_frame(group_no, slot)
+        try:
+            frm = cv2.resize(frm, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+        except Exception:
+            frm = _nosignal_frame(tile_w, tile_h)
+        tiles.append(frm)
+
+    rows = []
+    for r in range(3):  # 3 rows
+        row = np.hstack(tiles[r * 4 : (r + 1) * 4])
+        rows.append(row)
+
+    mosaic = np.vstack(rows)
+    return mosaic
+
+
+@router.get("/{group_no}/mosaic.mjpg")
+def stream_mosaic_mjpg(group_no: int):
+    """
+    ✅ 12칸 Mosaic 스트림 (그리드 전용: 1연결)
+    - 4x3(12) 프레임을 한 장으로 합성
+    - ✅ overlay 박스는 각 타일에 서버에서 그려서 송출
+    """
+    if group_no < 1 or group_no > 16:
+        return _nosignal_stream(out_w=1280, out_h=540, fps=5.0, jpeg_quality=70)
+
+    # ✅ 타일 크기(4x3) → 1280x540
+    tile_w = 320
+    tile_h = 180
 
     def gen():
-        fps = supplier.fps
-        delay = 1.0 / fps if fps and fps > 0 else 0.1
+        fps = 6.0
+        delay = 1.0 / fps
         encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 70]
 
         while True:
-            frm = supplier.get_frame()
-            if frm is None:
-                time.sleep(0.05)
-                continue
+            frm = _build_mosaic_frame(group_no, tile_w=tile_w, tile_h=tile_h)
 
-            boxes = get_overlay_boxes(group_no, slot_no)
-
-            try:
-                frm2 = frm.copy()
-                _draw_boxes_inplace(frm2, boxes)
-                frm2 = cv2.resize(frm2, (640, 360), interpolation=cv2.INTER_AREA)
-            except Exception:
-                try:
-                    frm2 = cv2.resize(frm, (640, 360), interpolation=cv2.INTER_AREA)
-                except Exception:
-                    frm2 = frm
-
-            ok, jpg = cv2.imencode(".jpg", frm2, encode_params)
+            ok, jpg = cv2.imencode(".jpg", frm, encode_params)
             if not ok:
                 time.sleep(delay)
                 continue
@@ -485,3 +453,157 @@ def stream_mjpg(group_no: int, slot_no: int):
             time.sleep(delay)
 
     return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+# -----------------------------
+# Routes
+# -----------------------------
+@router.get("/{group_no}/{slot_no}.mjpg")
+def stream_mjpg(group_no: int, slot_no: int):
+    """
+    ✅ 개별 스트림 (그리드/상세 공용)
+    - DB 기반으로 해당 슬롯의 device_id(파일명) 조회
+    - 없으면 NO SIGNAL
+    - ✅ overlay는 event_session in-memory cache 기준
+    """
+    if group_no < 1 or group_no > 16 or slot_no < 1 or slot_no > SLOTS_PER_GROUP:
+        return _nosignal_stream(out_w=640, out_h=360, fps=5.0, jpeg_quality=70)
+
+    path = _video_path_from_db(group_no, slot_no)
+    if not path:
+        return _nosignal_stream(out_w=640, out_h=360, fps=5.0, jpeg_quality=70)
+
+    supplier = _get_supplier(path)
+
+    def gen():
+        fps = supplier.fps
+        delay = 1.0 / fps if fps and fps > 0 else 0.1
+        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 70]
+
+        while True:
+            frm = supplier.get_frame()
+            if frm is None:
+                time.sleep(0.05)
+                continue
+
+            # ✅ 1) 먼저 640x360으로 고정 (박스 기준 프레임)
+            try:
+                base = cv2.resize(frm, (640, 360), interpolation=cv2.INTER_AREA)
+            except Exception:
+                base = frm.copy() if frm is not None else frm
+
+            # ✅ 2) 그 다음 박스 그리기 (해상도 맞춘 뒤)
+            boxes = get_overlay_boxes(group_no, slot_no)
+            try:
+                _draw_boxes_inplace(base, boxes)
+            except Exception:
+                pass
+
+            # ✅ 3) 인코딩
+            ok, jpg = cv2.imencode(".jpg", base, encode_params)
+            if not ok:
+                time.sleep(delay)
+                continue
+
+            chunk = jpg.tobytes()
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n"
+                + f"Content-Length: {len(chunk)}\r\n\r\n".encode("utf-8")
+                + chunk
+                + b"\r\n"
+            )
+            time.sleep(delay)
+
+    # ✅ ✅ ✅ (치명 수정) StreamingResponse를 반드시 반환
+    return StreamingResponse(
+        gen(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+# ✅ (선택) 디버그/검증용: overlay가 그려진 1장
+# ⚠️ 중요: 반드시 "/{slot_no}.jpg" 보다 먼저 정의해야 "1.overlay.jpg"가 jpg 라우트에 잡히지 않습니다.
+@router.get("/{group_no}/{slot_no}.overlay.jpg")
+def slot_overlay_jpg(group_no: int, slot_no: int):
+    if group_no < 1 or group_no > 16 or slot_no < 1 or slot_no > SLOTS_PER_GROUP:
+        raise HTTPException(status_code=400, detail="invalid group/slot")
+
+    path = _video_path_from_db(group_no, slot_no)
+    if not path:
+        raise HTTPException(status_code=404, detail="no signal")
+
+    sup = _get_supplier(path)
+    frm = sup.get_frame()
+    if frm is None:
+        raise HTTPException(status_code=404, detail="no frame yet")
+
+    # ✅ overlay 박스
+    boxes = get_overlay_boxes(group_no, slot_no)
+
+    # ✅ 기준 프레임(=AI 입력과 동일) 640x360로 먼저 맞추고, 그 위에 박스 그림
+    try:
+        base = cv2.resize(frm, (640, 360), interpolation=cv2.INTER_AREA)
+    except Exception:
+        base = frm.copy() if frm is not None else frm
+
+    try:
+        _draw_boxes_inplace(base, boxes)
+    except Exception:
+        pass
+
+    # --- DEBUG HEADERS (원인 확정용) ---
+    hdr = {
+        "X-Overlay-Boxes": str(len(boxes)),
+        "X-Overlay-PID": str(os.getpid()),
+        "X-Overlay-Group": str(group_no),
+        "X-Overlay-Slot": str(slot_no),
+    }
+    if boxes:
+        b0 = boxes[0] or {}
+        hdr["X-Overlay-B0"] = f'{b0.get("x1")},{b0.get("y1")},{b0.get("x2")},{b0.get("y2")}'
+        hdr["X-Overlay-B0-L"] = str(b0.get("label"))
+        hdr["X-Overlay-B0-S"] = str(b0.get("score"))
+
+        # (선택) boxes가 있는데도 픽셀이 안 바뀌는 케이스 확정용: 아주 작은 점 1개
+        # overlay.jpg는 디버그용 단일 프레임이므로 시스템 동작에 영향 없습니다.
+        try:
+            base[2:8, 2:8] = (0, 0, 255)
+        except Exception:
+            pass
+
+    return Response(
+        content=_encode_jpg(base, quality=80),
+        media_type="image/jpeg",
+        headers=hdr,
+    )
+
+
+
+# ✅ ✅ ✅ "현재 프레임 1장" (AI 추론용: RAW 프레임)
+@router.get("/{group_no}/{slot_no}.jpg")
+def slot_jpg(group_no: int, slot_no: int):
+    """
+    ✅ AI 추론용: "현재 화면 1장" (RAW)
+    - 서버가 박스를 그려서 내보내는 것은 .mjpg에서만 수행
+    - .jpg는 추론 입력으로 쓰므로 overlay를 절대 그리지 않는다
+    """
+    if group_no < 1 or group_no > 16 or slot_no < 1 or slot_no > SLOTS_PER_GROUP:
+        raise HTTPException(status_code=400, detail="invalid group/slot")
+
+    path = _video_path_from_db(group_no, slot_no)
+    if not path:
+        raise HTTPException(status_code=404, detail="no signal")
+
+    sup = _get_supplier(path)
+    frm = sup.get_frame()
+    if frm is None:
+        raise HTTPException(status_code=404, detail="no frame yet")
+
+    # ✅ RAW는 FE 송출 규격과 동일하게 640x360로 고정
+    try:
+        frm = cv2.resize(frm, (640, 360), interpolation=cv2.INTER_AREA)
+    except Exception:
+        pass
+
+    return Response(content=_encode_jpg(frm, quality=80), media_type="image/jpeg")

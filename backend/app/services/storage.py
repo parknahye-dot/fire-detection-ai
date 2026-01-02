@@ -2,7 +2,7 @@
 import os
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 def get_data_root() -> Path:
@@ -40,6 +40,28 @@ def write_json_if_absent(path: Path, obj: Any) -> bool:
     return True
 
 
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    """
+    원자적(atomic) 쓰기:
+    - tmp에 쓴 뒤 replace로 교체
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def write_jpg_if_absent(path: Path, jpg_bytes: bytes) -> bool:
+    """
+    jpg 파일이 없으면 생성하고 True.
+    이미 있으면 False. (멱등)
+    """
+    if path.exists():
+        return False
+    _write_bytes_atomic(path, jpg_bytes)
+    return True
+
+
 def save_snapshot_meta_if_absent(event_id: int, meta: dict) -> bool:
     """
     snapshot meta 저장(멱등).
@@ -74,3 +96,23 @@ def get_clip_path(event_id: int) -> Path:
     """
     d = ensure_event_dir(event_id)
     return d / "clip.mp4"
+
+
+def save_snapshot_jpg_if_absent(event_id: int, frame_bgr) -> bool:
+    """
+    ✅ snapshot.jpg 실제 저장 (멱등)
+    - frame_bgr: OpenCV(BGR) numpy array
+    """
+    # OpenCV는 optional dependency처럼 다루되, 프로젝트에서는 이미 streams에서 사용 중
+    import cv2  # type: ignore
+
+    p = get_snapshot_path(event_id)
+    if p.exists():
+        return False
+
+    # JPEG 인코딩
+    ok, buf = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    if not ok:
+        return False
+
+    return write_jpg_if_absent(p, buf.tobytes())

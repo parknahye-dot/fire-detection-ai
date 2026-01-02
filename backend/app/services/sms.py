@@ -19,6 +19,23 @@ def _env_int(key: str, default: str = "0") -> int:
     except Exception:
         return int(default)
 
+#=========================
+
+def get_system_setting_bool(cur, key: str, default: bool) -> bool:
+    """
+    system_setting(key,value)에서 bool 값을 읽는다.
+    - 없으면 default 반환
+    - value: '1','0','true','false','on','off' 등 허용
+    """
+    cur.execute("SELECT `value` FROM system_setting WHERE `key`=%s LIMIT 1", (key,))
+    row = cur.fetchone()
+    if not row:
+        return bool(default)
+
+    v = row.get("value") if isinstance(row, dict) else row[0]
+    return str(v).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
 
 # =========================
 # 1) Targets (employees)
@@ -304,7 +321,9 @@ def auto_send_sms_level2(cur, event_id: int, reason: str) -> dict:
     - 기본은 dry_run=True 유지(실발송 위험 제거)
     - ✅ 멱등: event_id 기준 AUTO는 1회만 시도
     """
-    auto_enabled = _env_bool("SMS_AUTO_ENABLED", "1")
+    # ✅ DB(system_setting)가 기준, 없으면 ENV로 fallback
+    auto_enabled = get_system_setting_bool(cur, "SMS_AUTO_ENABLED", _env_bool("SMS_AUTO_ENABLED", "1"))
+
     if not auto_enabled:
         return {"auto_enabled": False, "event_id": event_id, "sent": 0, "reason": reason, "dry_run": True}
 

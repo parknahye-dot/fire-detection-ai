@@ -81,6 +81,26 @@ def _ensure_clip_exists(event_id: int):
     return p
 
 
+def _build_media_payload(event_id: int) -> dict:
+    """
+    ✅ FE가 media 표시를 '명확하게' 판단할 수 있게 하는 payload
+    - 파일 존재 여부 기준으로만 판단(클립 자동생성은 아직 미구현일 수 있음)
+    """
+    snap_p = get_snapshot_path(event_id)
+    clip_p = get_clip_path(event_id)
+
+    has_snapshot = bool(snap_p.exists())
+    has_clip = bool(clip_p.exists())
+
+    return {
+        "event_id": event_id,
+        "has_snapshot": has_snapshot,
+        "has_clip": has_clip,
+        "snapshot_url": f"/api/events/{event_id}/snapshot" if has_snapshot else None,
+        "clip_url": f"/api/events/{event_id}/clip" if has_clip else None,
+    }
+
+
 # =========================
 # Active events
 # =========================
@@ -245,14 +265,9 @@ def get_active_event(cctv_id: int):
 # =========================
 # Event detail / list
 # =========================
-@router.get("/{event_id}")
-def get_event_detail(event_id: int, log_limit: int = 20):
+def _fetch_event_detail(event_id: int, log_limit: int = 20) -> dict:
     """
-    이벤트 상세(E-7)
-    - event + cctv 조인
-    - event_action_log 최신순 N개(log_limit) 같이 반환
-    - 응답 스키마:
-      data: { item: { cctv, event, action_logs } } / 없으면 404
+    내부 공용: 이벤트 상세 payload 생성(/{event_id} 와 /{event_id}/detail 에서 공유)
     """
     if event_id < 1:
         raise HTTPException(status_code=400, detail="event_id must be >= 1")
@@ -292,57 +307,105 @@ def get_event_detail(event_id: int, log_limit: int = 20):
     LIMIT %s
     """
 
+    conn = get_conn()
     try:
-        conn = get_conn()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(event_sql, (event_id,))
-                r = cur.fetchone()
-                if not r:
-                    raise HTTPException(
-                        status_code=404,
-                        detail={
-                            "ok": False,
-                            "error": {
-                                "code": "EVENT_NOT_FOUND",
-                                "message": "event not found",
-                                "details": {"event_id": event_id},
-                            },
+        with conn.cursor() as cur:
+            cur.execute(event_sql, (event_id,))
+            r = cur.fetchone()
+            if not r:
+                raise HTTPException(
+                    status_code=404,
+                    detail={
+                        "ok": False,
+                        "error": {
+                            "code": "EVENT_NOT_FOUND",
+                            "message": "event not found",
+                            "details": {"event_id": event_id},
                         },
-                    )
+                    },
+                )
 
-                cur.execute(log_sql, (event_id, log_limit))
-                logs = cur.fetchall() or []
-        finally:
+            cur.execute(log_sql, (event_id, log_limit))
+            logs = cur.fetchall() or []
+    finally:
+        try:
             conn.close()
+        except Exception:
+            pass
 
-        cctv_out = {
-            "id": int(r["cctv_id"]),
-            "group_no": int(r["group_no"]),
-            "cctv_index": int(r["cctv_index"]),
-            "device_id": r["device_id"],
-            "location": r["location"],
-            "status": r["cctv_status"],
-            "is_primary": int(r["is_primary"]),
-        }
-        event_out = {
-            "id": int(r["event_id"]),
-            "event_code": r["event_code"],
-            "cctv_id": int(r["cctv_id"]),
-            "level": int(r["level"]),
-            "event_type": r["event_type"],
-            "confidence": r["confidence"],
-            "detected_at": r["detected_at"],
-            "status": r["status"],
-            "created_at": r["created_at"],
-        }
+    cctv_out = {
+        "id": int(r["cctv_id"]),
+        "group_no": int(r["group_no"]),
+        "cctv_index": int(r["cctv_index"]),
+        "device_id": r["device_id"],
+        "location": r["location"],
+        "status": r["cctv_status"],
+        "is_primary": int(r["is_primary"]),
+    }
+    event_out = {
+        "id": int(r["event_id"]),
+        "event_code": r["event_code"],
+        "cctv_id": int(r["cctv_id"]),
+        "level": int(r["level"]),
+        "event_type": r["event_type"],
+        "confidence": r["confidence"],
+        "detected_at": r["detected_at"],
+        "status": r["status"],
+        "created_at": r["created_at"],
+    }
 
-        return {"ok": True, "data": {"item": {"cctv": cctv_out, "event": event_out, "action_logs": logs}}}
+    # ✅ media: 기존 스키마 깨지지 않게 "추가 필드"로만 제공
+    media = _build_media_payload(event_id)
 
+    return {"cctv": cctv_out, "event": event_out, "action_logs": logs, "media": media}
+
+
+@router.get("/{event_id}")
+def get_event_detail(event_id: int, log_limit: int = 20):
+    """
+    이벤트 상세(E-7)
+    - event + cctv 조인
+    - event_action_log 최신순 N개(log_limit) 같이 반환
+    - 응답 스키마:
+      data: { item: { cctv, event, action_logs, media } } / 없으면 404
+    """
+    try:
+        item = _fetch_event_detail(event_id, log_limit=log_limit)
+        return {"ok": True, "data": {"item": item}}
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{event_id}/detail")
+def get_event_detail_alias(event_id: int, log_limit: int = 20):
+    """
+    ✅ FE 호환용 alias
+    - 기존에 FE가 /api/events/{id}/detail 로 호출하는 경우가 있어 404 방지
+    - 응답은 /api/events/{id} 와 동일
+    """
+    try:
+        item = _fetch_event_detail(event_id, log_limit=log_limit)
+        return {"ok": True, "data": {"item": item}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{event_id}/media")
+def get_event_media(event_id: int):
+    """
+    ✅ FE 호환용 media 엔드포인트
+    - 클립 자동생성 여부와 무관하게 "존재 여부"를 확실히 전달
+    """
+    if event_id < 1:
+        raise HTTPException(status_code=400, detail="event_id must be >= 1")
+
+    _ensure_event_exists(event_id)
+    media = _build_media_payload(event_id)
+    return {"ok": True, "data": {"item": media}}
 
 
 @router.get("/")
@@ -479,14 +542,6 @@ def create_event(payload: EventCreateIn):
     - active가 있으면 신규 INSERT 금지
     - level 승격만 허용 (1->2 가능 / 2->1 불가)
     - status는 기존 값 유지(NEW)
-
-    [관측 강화]
-    - action: CREATED / NOOP / PROMOTED
-    - level/status를 응답에 포함
-
-    [C-1]
-    - event_action_log 최소 기록: CREATE / PROMOTE
-    - (확장) SEND_SMS: AUTO/MANUAL 발송 시도 기록
     """
     conn = None
     try:

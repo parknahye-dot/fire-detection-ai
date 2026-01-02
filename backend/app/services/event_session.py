@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Dict, Optional, List, Tuple, Any
 
+from urllib import request as _urlrequest
+from urllib.error import URLError as _URLError, HTTPError as _HTTPError
+
 from app.db import get_conn
 from app.services.sms import auto_send_sms_level2
 from app.services.ws_events import broadcast_event  # ✅ WS broadcast
@@ -24,6 +27,26 @@ def _env_int(key: str, default: str = "0") -> int:
 
 def _utcnow() -> datetime:
     return datetime.utcnow()
+
+
+def _project_root() -> str:
+    # .../backend/app/services -> .../backend
+    here = os.path.abspath(os.path.dirname(__file__))
+    services_dir = here  # .../app/services
+    app_dir = os.path.abspath(os.path.join(services_dir, ".."))      # .../app
+    backend_dir = os.path.abspath(os.path.join(app_dir, ".."))       # .../backend
+    return backend_dir
+
+
+def _videos_dir() -> str:
+    # 컨테이너에서 ./videos 가 /app/videos 로 마운트되어 있으므로,
+    # backend 기준으로 ../videos 는 컨테이너에서도 /app/videos 와 동일하게 잡힙니다.
+    # (현재 compose: - ./videos:/app/videos:ro, 그리고 app 소스는 /app/app)
+    # 안전하게 절대경로 우선:
+    p = "/app/videos"
+    if os.path.isdir(p):
+        return p
+    return os.path.abspath(os.path.join(_project_root(), "..", "videos"))
 
 
 # =========================
@@ -50,31 +73,16 @@ _thread: Optional[threading.Thread] = None
 # =========================
 # ✅ Overlay box cache (in-memory, stream reads this)
 # =========================
-# key: (group_no, slot_no)
-# value: {"ts": float, "event_id": int, "level": int, "event_type": str, "boxes": List[dict]}
-#
-# ✅ 목표:
-# - "AI가 상시 추론 중이 아닐 때"도, 1회 POST로 박스가 바로 사라지지 않게 유지
-# - 이벤트 종료 시(clear_overlay_boxes 호출)에는 잔상 제거
-#
-# ✅ 정책:
-# - TTL 기본값을 "EVENT_END_HOLD_SEC + 여유"로 크게 잡는다.
-# - TTL은 안전장치(비정상 종료/clear 미호출 대비)로만 사용한다.
-#   즉, 정상 경로에서는 clear_overlay_boxes()가 종료 시점에 처리한다.
-#
 def _now_ts() -> float:
     return time.time()
 
 
-# TTL 기본값: EVENT_END_HOLD_SEC(기본 10초) + 5초 여유
 _DEFAULT_TTL_SEC = float(_env_int("EVENT_END_HOLD_SEC", "10") + 5)
-
-# env로 강제 가능. (예: OVERLAY_BOX_TTL_SEC=60)
-# 너무 길게 잡아도 종료 시 clear가 되므로 "정상 종료"에서는 문제 없음.
 _BOX_TTL_SEC = float(os.getenv("OVERLAY_BOX_TTL_SEC", str(_DEFAULT_TTL_SEC)))
 
 _BOX_LOCK = threading.Lock()
 _BOX_BY_SLOT: Dict[Tuple[int, int], Dict[str, Any]] = {}
+
 
 def get_overlay_entry(group_no: int, slot_no: int) -> Optional[dict]:
     """
@@ -85,7 +93,6 @@ def get_overlay_entry(group_no: int, slot_no: int) -> Optional[dict]:
         cur = _BOX_BY_SLOT.get((group_no, slot_no))
         if not cur:
             return None
-        # TTL 만료면 None 처리(안전장치)
         try:
             age = _now_ts() - float(cur.get("ts", 0.0))
         except Exception:
@@ -93,6 +100,7 @@ def get_overlay_entry(group_no: int, slot_no: int) -> Optional[dict]:
         if _BOX_TTL_SEC > 0 and age > _BOX_TTL_SEC:
             return None
         return dict(cur)
+
 
 def set_overlay_boxes(
     *,
@@ -103,11 +111,6 @@ def set_overlay_boxes(
     event_type: str,
     boxes: List[dict],
 ) -> None:
-    """
-    스트림 overlay용 최신 박스 상태를 메모리에 저장.
-    - boxes는 AI 인입 payload 기준 (x1,y1,x2,y2,label,score/confidence 등)
-    - ✅ AI가 상시 추론이 아니어도 "이벤트가 끝날 때까지" 유지되도록 TTL을 길게 운용.
-    """
     if group_no < 1 or group_no > 16:
         return
     if slot_no < 1 or slot_no > 12:
@@ -150,10 +153,6 @@ def set_overlay_boxes(
 
 
 def clear_overlay_boxes(*, group_no: int, slot_no: int, event_id: Optional[int] = None) -> None:
-    """
-    세션 종료/해제 시 overlay 잔상 방지.
-    event_id가 주어지면 같은 이벤트일 때만 삭제.
-    """
     with _BOX_LOCK:
         key = (group_no, slot_no)
         cur = _BOX_BY_SLOT.get(key)
@@ -165,18 +164,11 @@ def clear_overlay_boxes(*, group_no: int, slot_no: int, event_id: Optional[int] 
 
 
 def get_overlay_boxes(group_no: int, slot_no: int) -> List[dict]:
-    """
-    streams.py가 호출하는 읽기 API.
-    ✅ TTL은 안전장치로만 사용:
-    - TTL 지난 데이터는 빈 박스로 처리(비정상 종료/clear 미호출 대비)
-    - 정상 흐름에서는 hold 만료 시 clear_overlay_boxes가 호출되어 삭제됨
-    """
     with _BOX_LOCK:
         cur = _BOX_BY_SLOT.get((group_no, slot_no))
         if not cur:
             return []
 
-        # TTL 만료(안전장치): 너무 오래된 박스는 제거
         try:
             age = _now_ts() - float(cur.get("ts", 0.0))
         except Exception:
@@ -186,6 +178,182 @@ def get_overlay_boxes(group_no: int, slot_no: int) -> List[dict]:
             return []
 
         return list(cur.get("boxes") or [])
+
+
+# =========================
+# ✅ Snapshot helper (CREATE 시 1회 저장)
+# =========================
+def _is_normalized_coord(v: float) -> bool:
+    return 0.0 <= v <= 1.5
+
+
+def _draw_boxes_inplace(frame, boxes: List[dict]) -> None:
+    """
+    (레거시) snapshot.jpg에도 동일한 박스/라벨을 그립니다. (label only)
+    - 현재 스냅샷 저장은 overlay.jpg를 그대로 가져오는 방식으로 변경되어
+      이 함수는 기본적으로 사용되지 않습니다.
+    """
+    if frame is None or not boxes:
+        return
+
+    import cv2  # type: ignore
+
+    h, w = frame.shape[:2]
+    for b in boxes:
+        try:
+            x1 = float(b.get("x1"))
+            y1 = float(b.get("y1"))
+            x2 = float(b.get("x2"))
+            y2 = float(b.get("y2"))
+        except Exception:
+            continue
+
+        normalized = (
+            _is_normalized_coord(x1)
+            and _is_normalized_coord(y1)
+            and _is_normalized_coord(x2)
+            and _is_normalized_coord(y2)
+        )
+
+        if normalized:
+            px1 = int(x1 * w)
+            py1 = int(y1 * h)
+            px2 = int(x2 * w)
+            py2 = int(y2 * h)
+        else:
+            px1 = int(x1)
+            py1 = int(y1)
+            px2 = int(x2)
+            py2 = int(y2)
+
+        px1 = max(0, min(px1, w - 1))
+        px2 = max(0, min(px2, w - 1))
+        py1 = max(0, min(py1, h - 1))
+        py2 = max(0, min(py2, h - 1))
+        if px2 <= px1 or py2 <= py1:
+            continue
+
+        label = (b.get("label") or "").strip()
+
+        cv2.rectangle(frame, (px1, py1), (px2, py2), (0, 0, 255), 2)
+
+        if label:
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+            bx1 = px1
+            by1 = max(0, py1 - th - 8)
+            bx2 = min(w - 1, px1 + tw + 6)
+            by2 = py1
+            cv2.rectangle(frame, (bx1, by1), (bx2, by2), (0, 0, 255), -1)
+            cv2.putText(
+                frame,
+                label,
+                (px1 + 3, py1 - 6),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (255, 255, 255),
+                2,
+            )
+
+
+def _sanitize_filename(name: str) -> str:
+    # 경로 주입 방지: 파일명만 허용
+    import os as _os
+    return _os.path.basename(str(name).strip())
+
+
+def _self_base_url_default() -> str:
+    """
+    컨테이너 내부에서 '자기 자신'의 HTTP 주소를 만들기 위한 기본값.
+    - SELF_BASE_URL이 있으면 그걸 최우선 사용
+    - 없으면 SELF_HTTP_PORT(없으면 8000) 사용
+    """
+    base = (os.getenv("SELF_BASE_URL") or "").strip()
+    if base:
+        return base.rstrip("/")
+
+    port = (os.getenv("SELF_HTTP_PORT") or "").strip() or "8000"
+    return f"http://127.0.0.1:{port}"
+
+
+def _try_save_snapshot_on_create(*, event_id: int, group_no: int, slot_no: int) -> None:
+    """
+    ✅ 이벤트 최초 CREATE 직후 snapshot.jpg를 1회 저장(멱등)
+
+    우선순위:
+    1) /api/streams/{group}/{slot}.overlay.jpg  (있으면 이게 "현재 프레임+박스"라 제일 정확)
+    2) /api/streams/{group}/{slot}.jpg          (overlay 라우트가 없거나 실패하면 현재 프레임이라도 저장)
+
+    - 실패해도 이벤트 흐름은 절대 깨지지 않음(베스트 에포트)
+    - 멱등: snapshot.jpg가 이미 존재하면 저장하지 않음
+    """
+    try:
+        event_id = int(event_id)
+        group_no = int(group_no)
+        slot_no = int(slot_no)
+    except Exception:
+        return
+
+    if event_id < 1:
+        return
+    if group_no < 1 or group_no > 16:
+        return
+    if slot_no < 1 or slot_no > 12:
+        return
+
+    try:
+        from app.services.storage import save_snapshot_jpg_if_absent
+
+        base = _self_base_url_default()
+
+        # 1) overlay 우선, 2) 없으면 jpg fallback
+        urls = [
+            f"{base}/api/streams/{group_no}/{slot_no}.overlay.jpg",
+            f"{base}/api/streams/{group_no}/{slot_no}.jpg",
+        ]
+
+        jpg_bytes = None
+        for url in urls:
+            try:
+                req = _urlrequest.Request(url, method="GET")
+                with _urlrequest.urlopen(req, timeout=2.5) as resp:
+                    status = getattr(resp, "status", 200)
+                    if int(status) != 200:
+                        continue
+                    data = resp.read()
+                    # 너무 작은 응답은 jpg가 아닐 가능성이 높음(JSON 에러 등)
+                    if data and len(data) >= 512:
+                        jpg_bytes = data
+                        break
+            except (_HTTPError, _URLError):
+                continue
+            except Exception:
+                continue
+
+        if not jpg_bytes:
+            return
+
+        import numpy as np  # type: ignore
+        import cv2  # type: ignore
+
+        arr = np.frombuffer(jpg_bytes, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None:
+            return
+
+        # 너무 큰 프레임이면 적당히 다운스케일(안전)
+        max_w = _env_int("SNAPSHOT_MAX_W", "1280")
+        try:
+            h, w = frame.shape[:2]
+            if max_w > 0 and w > max_w:
+                new_h = int(h * (max_w / float(w)))
+                frame = cv2.resize(frame, (max_w, max(1, new_h)), interpolation=cv2.INTER_AREA)
+        except Exception:
+            pass
+
+        save_snapshot_jpg_if_absent(event_id, frame)
+
+    except Exception:
+        return
 
 
 # =========================
@@ -202,7 +370,6 @@ def _insert_action_log(cur, event_id: int, action_type: str, detail: dict) -> No
 
 
 def _resolve_event(cur, event_id: int, reason: str) -> None:
-    # 이미 RESOLVED면 멱등
     cur.execute("SELECT status FROM event WHERE id=%s", (event_id,))
     row = cur.fetchone()
     if not row:
@@ -216,10 +383,8 @@ def _resolve_event(cur, event_id: int, reason: str) -> None:
 
 
 def _summary_event(cur, event_id: int, payload: dict) -> None:
-    # 1) SUMMARY 로그는 기존대로 남김
     _insert_action_log(cur, event_id, "SUMMARY", {"source": "session", **payload})
 
-    # 2) 파일 저장(클립) placeholder(meta) 1회 저장
     try:
         from app.services.storage import save_clip_meta_if_absent
 
@@ -258,6 +423,7 @@ def upsert_detection(
     - Level2 진입 시: auto_send_sms_level2() 1회만 (sms.py 내부 멱등)
     - 세션 last_seen_at 갱신 (hold=EVENT_END_HOLD_SEC로 종료 판단)
     - ✅ overlay용 boxes는 in-memory cache에 저장 (스트림이 바로 그림)
+    - ✅ 이벤트 최초 CREATE 시 snapshot.jpg 저장(멱등, best-effort) - '현재 프레임(overlay.jpg)' 기준
     """
     if boxes is None:
         boxes = []
@@ -267,9 +433,9 @@ def upsert_detection(
         with conn.cursor() as cur:
             cur.execute("START TRANSACTION")
 
-            # ✅ CCTV 존재 확인 + group_no/cctv_index 확보 (payload/세션용)
+            # ✅ CCTV 존재 확인 + group_no/cctv_index/device_id 확보
             cur.execute(
-                "SELECT id, group_no, cctv_index FROM cctv WHERE id=%s FOR UPDATE",
+                "SELECT id, group_no, cctv_index, device_id FROM cctv WHERE id=%s FOR UPDATE",
                 (cctv_id,),
             )
             cctv_row = cur.fetchone()
@@ -280,8 +446,14 @@ def upsert_detection(
                     "error": {"code": "CCTV_NOT_FOUND", "message": "cctv not found", "details": {"cctv_id": cctv_id}},
                 }
 
-            group_no = int(cctv_row["group_no"] if isinstance(cctv_row, dict) else cctv_row[1])
-            cctv_index = int(cctv_row["cctv_index"] if isinstance(cctv_row, dict) else cctv_row[2])
+            if isinstance(cctv_row, dict):
+                group_no = int(cctv_row.get("group_no") or 0)
+                cctv_index = int(cctv_row.get("cctv_index") or 0)
+                device_id = cctv_row.get("device_id")
+            else:
+                group_no = int(cctv_row[1])
+                cctv_index = int(cctv_row[2])
+                device_id = cctv_row[3] if len(cctv_row) > 3 else None
 
             # 최신 active 1건 lock
             cur.execute(
@@ -305,7 +477,6 @@ def upsert_detection(
                 active_type = (active["event_type"] if isinstance(active, dict) else active[2]) or event_type
 
                 if level > active_level:
-                    # 승격: level만 업데이트
                     cur.execute("UPDATE event SET level=%s WHERE id=%s", (level, active_event_id))
                     _insert_action_log(
                         cur,
@@ -319,7 +490,6 @@ def upsert_detection(
 
                     conn.commit()
 
-                    # ✅ overlay 최신 박스 갱신
                     set_overlay_boxes(
                         group_no=group_no,
                         slot_no=cctv_index,
@@ -329,7 +499,6 @@ def upsert_detection(
                         boxes=boxes,
                     )
 
-                    # 🔔 WS broadcast (PROMOTED)
                     try:
                         broadcast_event(
                             {
@@ -347,7 +516,6 @@ def upsert_detection(
                     except Exception:
                         pass
 
-                    # 세션 갱신
                     with _lock:
                         _sessions[cctv_id] = CctvSession(
                             cctv_id=cctv_id,
@@ -364,7 +532,6 @@ def upsert_detection(
                         "data": {"event_id": active_event_id, "action": "PROMOTED", "level": level, "status": "NEW"},
                     }
 
-                # NOOP (레벨 변화 없음)이어도 boxes가 들어오면 overlay 갱신은 해주는 게 자연스럽습니다.
                 conn.commit()
 
                 set_overlay_boxes(
@@ -406,7 +573,6 @@ def upsert_detection(
 
             _insert_action_log(cur, event_id, "CREATE", {"source": source, "level": level, "event_type": event_type})
 
-            # 박스 저장(있으면) - DB 저장은 유지(리플레이/로그용)
             for b in boxes:
                 cur.execute(
                     """
@@ -427,7 +593,7 @@ def upsert_detection(
             if level == 2:
                 auto_send_sms_level2(cur, event_id, reason="CREATED_AS_LEVEL2")
 
-            # ✅ 대표 이미지(placeholder meta) 1회 저장 (멱등)
+            # ✅ 대표 이미지 meta 1회 저장(멱등)
             try:
                 from app.services.storage import save_snapshot_meta_if_absent
 
@@ -454,6 +620,11 @@ def upsert_detection(
                 event_type=event_type,
                 boxes=boxes,
             )
+
+            # ✅ CREATE 시 snapshot.jpg 실제 저장 (best-effort, 멱등)
+            #    - 기존: videos/{device_id}에서 임의 프레임 캡처 (정합성 깨짐)
+            #    - 변경: 현재 스트림 프레임(overlay.jpg) 가져와 저장
+            _try_save_snapshot_on_create(event_id=event_id, group_no=group_no, slot_no=cctv_index)
 
             # 🔔 WS broadcast (CREATED)
             try:
@@ -519,7 +690,6 @@ def _monitor_loop() -> None:
         time.sleep(tick)
         now = _utcnow()
 
-        # 만료 세션 찾기
         expired: List[CctvSession] = []
         with _lock:
             for cctv_id, s in list(_sessions.items()):
@@ -530,7 +700,6 @@ def _monitor_loop() -> None:
         if not expired:
             continue
 
-        # DB 종료 처리
         conn = get_conn()
         try:
             with conn.cursor() as cur:
@@ -554,7 +723,6 @@ def _monitor_loop() -> None:
                     )
                 conn.commit()
 
-                # 🔔 WS broadcast (RESOLVED) + ✅ overlay clear
                 for s in expired:
                     try:
                         broadcast_event(

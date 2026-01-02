@@ -62,6 +62,51 @@ class CctvCreateIn(BaseModel):
     status: str = Field("ONLINE", min_length=1, max_length=20) # ONLINE / OFFLINE
     is_primary: int = Field(0, ge=0, le=1)
 
+@router.get("/resolve")
+def resolve_cctv(group_no: int, slot_no: int):
+    """
+    (group_no, slot_no) -> cctv_id resolve
+    - slot_no는 cctv_index로 매핑한다.
+    - 있으면: {"ok": True, "data": {"cctv_id": <id>}}
+    - 없으면: {"ok": False, "error": {...}}
+    """
+    if group_no < 1 or group_no > 16:
+        raise HTTPException(status_code=400, detail="group_no must be between 1 and 16")
+    if slot_no < 1 or slot_no > SLOTS_PER_GROUP:
+        raise HTTPException(status_code=400, detail=f"slot_no must be between 1 and {SLOTS_PER_GROUP}")
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id
+                    FROM cctv
+                    WHERE group_no=%s AND cctv_index=%s
+                    """,
+                    (group_no, slot_no),
+                )
+                row = cur.fetchone()
+        finally:
+            conn.close()
+
+        if not row:
+            return {
+                "ok": False,
+                "error": {
+                    "code": "CCTV_NOT_FOUND",
+                    "message": "cctv not found",
+                    "details": {"group_no": group_no, "slot_no": slot_no},
+                },
+            }
+
+        cctv_id = int(row["id"] if isinstance(row, dict) else row[0])
+        return {"ok": True, "data": {"cctv_id": cctv_id}}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.post("")
 def create_cctv(payload: CctvCreateIn):

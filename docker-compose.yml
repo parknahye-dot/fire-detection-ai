@@ -4,6 +4,8 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: fire_db
+      TZ: Asia/Seoul
+    command: ["--default-time-zone=+09:00"]
     ports:
       - "13306:3306"
     volumes:
@@ -24,14 +26,16 @@ services:
     env_file:
       - .env
     environment:
+      TZ: Asia/Seoul
+
       DB_HOST: db
       DB_PORT: "3306"
       DB_USER: root
       DB_PASSWORD: root
       DB_NAME: fire_db
 
-      SMS_PROVIDER: "stub"
-      SMS_REAL_ENABLED: "0"
+      SMS_PROVIDER: "real"
+      SMS_REAL_ENABLED: "1"
       SMS_DRY_RUN_DEFAULT: "1"
       SMS_AUTO_ENABLED: "1"
 
@@ -60,14 +64,16 @@ services:
     env_file:
       - .env
     environment:
+      TZ: Asia/Seoul
+
       DB_HOST: db
       DB_PORT: "3306"
       DB_USER: root
       DB_PASSWORD: root
       DB_NAME: fire_db
 
-      SMS_PROVIDER: "stub"
-      SMS_REAL_ENABLED: "0"
+      SMS_PROVIDER: "real"
+      SMS_REAL_ENABLED: "1"
       SMS_DRY_RUN_DEFAULT: "1"
       SMS_AUTO_ENABLED: "1"
 

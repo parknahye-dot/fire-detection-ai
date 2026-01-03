@@ -1563,3 +1563,48 @@ finally:
     conn.close()
 PY
 ```
+
+
+
+---
+
+## (추가) 2026-01-04 SMS(솔라피) 발송/로그/템플릿 검증 명령
+
+### 1) backend(8000) 이관/재빌드
+```bash
+cd ~/Projects/fire-project
+docker compose up -d --build backend
+```
+
+### 2) (0단계) 이벤트 없는 수동발송 API 호출(backend-dev=8001)
+```bash
+curl -s -X POST http://localhost:8001/api/sms/manual-send \
+  -H "Content-Type: application/json" \
+  -d '{"cctv_id":37,"dry_run":true}'
+```
+
+### 3) (0단계) 이벤트 없는 수동발송 API 호출(backend=8000)
+```bash
+curl -s -X POST http://localhost:8000/api/sms/manual-send \
+  -H "Content-Type: application/json" \
+  -d '{"cctv_id":37,"dry_run":true}'
+```
+
+### 4) (선택) 실제 발송 시도(주의: Solapi 잔액 필요)
+```bash
+curl -s -X POST http://localhost:8000/api/sms/manual-send \
+  -H "Content-Type: application/json" \
+  -d '{"cctv_id":37,"dry_run":false}'
+```
+
+### 5) 최근 전송 로그 확인
+```bash
+docker compose exec -T db bash -lc "MYSQL_PWD=root mysql -uroot fire_db -e \
+  \"SELECT id, event_id, template_id, request_id, send_type FROM kakao_send_log ORDER BY id DESC LIMIT 5;\""
+```
+
+### 6) 템플릿(template_no=1,2) 확인
+```bash
+docker compose exec -T db bash -lc "MYSQL_PWD=root mysql -uroot fire_db -e \
+  \"SELECT id, template_no, title, message_format FROM kakao_template WHERE template_no IN (1,2) ORDER BY template_no ASC;\""
+```

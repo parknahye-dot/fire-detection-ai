@@ -356,3 +356,17 @@ Frontend 연동 세부 사항은 `docs/frontend/*` 문서에서 별도로 관리
 - 기본 정책:
   - 초기/시연 환경: OFF
   - 운영 전환 시 명시적으로 ON
+
+
+
+---
+
+## (업데이트) 2026-01-04 SMS(솔라피) 수동발송 정책/검증
+
+- 0단계(이벤트 없음) 수동발송은 FE가 메시지를 만들지 않고, **`cctv_id`만 Backend에 전달**합니다.
+- Backend가 template_no=1(경고)을 강제 선택하고, CCTV 정보를 조회해 템플릿 변수를 만들고 렌더링하여 발송합니다.
+- 이벤트 기반 수동발송은 `event.level`에 따라 template_no(0~1=1, 2=2)를 Backend가 강제 선택합니다.
+- 발송 로그는 `kakao_send_log`에 저장됩니다.
+  - 0단계 manual-send: `event_id=NULL`
+  - 이벤트 기반 send: `event_id=해당 event_id`
+- 실발송은 Solapi 잔액/포인트 상태에 따라 실패할 수 있습니다(예: NotEnoughBalance).

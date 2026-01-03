@@ -410,3 +410,38 @@ python scripts/ai_send_event_normalized.py \
 - 다음 작업:
   - **클립 저장 로직 구현**
   - backend-dev(8001) 검증 후 backend(8000) 이관
+
+---
+
+## 🔔 SMS 알림 시스템 상태 (최신 반영)
+
+본 프로젝트는 기존 카카오 알림톡 기반 구조를 유지하면서, Backend 기준으로 SMS 발송 로직을 확정·적용하였습니다.
+
+### 정책 요약 (Backend 강제)
+- **0단계 (이벤트 없음)**  
+  - `/api/sms/manual-send`
+  - FE는 `cctv_id`만 전송
+  - Backend가 **경고 템플릿(template_no=1)** 강제 선택
+  - 메시지 본문은 Backend에서 템플릿 렌더링
+
+- **1단계 (경고 이벤트)**  
+  - `/api/sms/send`
+  - 이벤트 level=1
+  - 경고 템플릿(template_no=1) 자동 적용
+
+- **2단계 (화재 이벤트)**  
+  - `/api/sms/send`
+  - 이벤트 level=2
+  - 화재 템플릿(template_no=2) 자동 적용
+
+### 템플릿 관리
+- DB 테이블: `kakao_template` (명칭 유지)
+- 실제 사용 템플릿은 `template_no` 기준으로 Backend에서 선택
+- ERD 제출 시 논리적 명칭은 SMS 기준으로 표현 가능
+
+### 중요
+- FE에서 메시지 생성 금지
+- FE에서 template_id 선택 금지
+- 모든 문구·단계·치환 변수는 Backend 단일 기준
+
+---

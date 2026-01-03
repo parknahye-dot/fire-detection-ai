@@ -353,3 +353,37 @@
 
 - FE ChartView 연동 검증이 완료되어, 이벤트 조회/미디어 조회/템플릿 편집 흐름이 실제 환경에서 확인되었습니다.
 - 본 문서(기능 개념 고정)의 항목 자체는 변경하지 않으며, 검증 사실만 누적 기록합니다.
+
+
+
+---
+
+## (추가) 2026-01-04 SMS 발송 API 동작(Backend 강제 정책)
+
+### POST /api/sms/send (이벤트 기반 수동 발송)
+- 입력
+  - `event_id` (필수)
+  - `dry_run` (기본 true)
+  - `template_id`, `message`는 FE가 보내더라도 **무시**합니다.
+- 처리
+  - `event.level`을 읽고 template_no를 결정합니다. (0~1→1, 2→2)
+  - 활성 템플릿(`kakao_template.active=1`)의 `message_format`을 vars로 렌더링합니다.
+  - `severity` 변수는 level에 따라 **이상없음/화재의심/화재경보**로 강제 주입합니다.
+  - 대상은 직원 목록 중 `sms_enabled=1`만 발송 대상으로 사용합니다.
+  - `kakao_send_log`에 발송 결과를 기록합니다. (event_id NOT NULL)
+
+### POST /api/sms/manual-send (이벤트 없는 0단계 수동 발송)
+- 입력
+  - `cctv_id` (필수)
+  - `dry_run` (기본 true)
+  - `template_id`, `message`는 FE가 보내더라도 **무시**합니다.
+- 처리
+  - template_no=1(경고)을 강제 선택합니다.
+  - `cctv_id`로 CCTV 정보를 조회해 vars를 구성하고 템플릿을 렌더링합니다.
+  - `severity`는 0단계로 강제되어 **이상없음**이 들어갑니다.
+  - 대상은 직원 목록 중 `sms_enabled=1`만 발송 대상으로 사용합니다.
+  - `kakao_send_log`에 발송 결과를 기록합니다. (event_id NULL)
+
+### FE 연동 규칙(0단계)
+- FE는 0단계에서 message 생성/템플릿 선택을 하지 않습니다.
+- FE는 `/api/sms/manual-send`에 `{ cctv_id, dry_run }`만 전송합니다.

@@ -1,5 +1,6 @@
 import os
 import json
+import requests
 from datetime import datetime, timedelta
 from typing import Tuple, List, Dict, Any, Protocol, Optional
 
@@ -109,15 +110,55 @@ class StubSmsProvider:
 
 
 class RealSmsProvider:
-    """
-    실서버 SMS API Provider (스켈레톤)
-    - 여기서 상용 API 호출 구현
-    - 단, SMS_REAL_ENABLED=1 이 아닌 한 절대 호출되지 않도록 외부에서 차단합니다.
-    """
     name = "REAL"
 
     def send(self, targets: List[dict], message: str) -> Dict[str, Any]:
-        raise NotImplementedError("RealSmsProvider is not implemented yet")
+        api_key = os.getenv("SOLAPI_API_KEY", "").strip()
+        api_secret = os.getenv("SOLAPI_API_SECRET", "").strip()
+        from_number = os.getenv("SOLAPI_FROM", "").strip()
+
+        if not api_key or not api_secret or not from_number:
+            raise RuntimeError("SOLAPI env missing: SOLAPI_API_KEY / SOLAPI_API_SECRET / SOLAPI_FROM")
+
+        from solapi import SolapiMessageService
+        from solapi.model import RequestMessage
+
+        svc = SolapiMessageService(api_key=api_key, api_secret=api_secret)
+
+        items = []
+        sent = 0
+
+        for t in targets:
+            to_number = (t.get("phone_number") or "").strip()
+            try:
+                resp = svc.send(
+                    RequestMessage(
+                        from_=from_number,
+                        to=to_number,
+                        text=message,
+                    )
+                )
+                sent += 1
+                items.append({
+                    "employee_id": t.get("id"),
+                    "name": t.get("name"),
+                    "phone_number": to_number,
+                    "ok": True,
+                    "provider": self.name,
+                    # 필요하면 group_id만 남기기(과도한 원문 저장은 비추천)
+                    "group_id": getattr(getattr(resp, "group_info", None), "group_id", None),
+                })
+            except Exception as e:
+                items.append({
+                    "employee_id": t.get("id"),
+                    "name": t.get("name"),
+                    "phone_number": to_number,
+                    "ok": False,
+                    "provider": self.name,
+                    "error": str(e),
+                })
+
+        return {"provider": self.name, "sent": sent, "items": items}
 
 
 def get_sms_provider() -> SmsProvider:
@@ -228,6 +269,159 @@ def send_sms(
         # ✅ 여기로 들어온 건 "시도"이므로 1회 로그 남김
         insert_sms_action_log(cur, event_id, mode, result)
 
+def send_sms_no_event(
+    *,
+    targets: List[dict],
+    message: str,
+    dry_run: bool,
+    request_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    ✅ 이벤트 없는 발송용(0단계)
+    - event_action_log를 절대 건드리지 않음
+    - provider/dry_run/real_enabled 정책은 send_sms()와 동일
+    """
+    provider = get_sms_provider()
+    provider_name = getattr(provider, "name", "UNKNOWN")
+    real_enabled = _env_bool("SMS_REAL_ENABLED", "0")
+
+    result: Dict[str, Any] = {
+        "provider": provider_name,
+        "mode": "MANUAL",
+        "dry_run": bool(dry_run),
+        "real_enabled": bool(real_enabled),
+        "target_count": len(targets),
+        "sent": 0,
+        "items": [],
+    }
+    if request_id:
+        result["request_id"] = request_id
+
+    try:
+        if dry_run:
+            result.update({"blocked": True, "block_reason": "DRY_RUN"})
+            return result
+
+        if provider_name == "REAL" and not real_enabled:
+            result.update({"blocked": True, "block_reason": "REAL_DISABLED"})
+            return result
+
+        r = provider.send(targets, message)
+        if isinstance(r, dict):
+            result.update(r)
+
+        result.setdefault("provider", provider_name)
+        result.setdefault("items", [])
+        result.setdefault("sent", int(result.get("sent") or 0))
+        return result
+
+    except Exception as e:
+        result.update({"ok": False, "error": str(e)})
+        return result
+
+# =========================
+# X) Templates (DB: kakao_template)
+# =========================
+def get_sms_template_by_id(cur, template_id: int) -> Optional[dict]:
+    cur.execute(
+        """
+        SELECT id AS template_id, template_no, title, message_format, is_auto_send, active
+        FROM kakao_template
+        WHERE id=%s
+        LIMIT 1
+        """,
+        (template_id,),
+    )
+    return cur.fetchone()
+
+
+def get_active_template_id_by_no(cur, template_no: int) -> Optional[int]:
+    """
+    2종 정책:
+    - template_no=1 : 경고
+    - template_no=2 : 화재
+    """
+    cur.execute(
+        """
+        SELECT id
+        FROM kakao_template
+        WHERE template_no=%s AND active=1
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (template_no,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    return row.get("id") if isinstance(row, dict) else row[0]
+
+
+def render_sms_template(text: str, vars_map: Dict[str, Any]) -> str:
+    """
+    {location}, {time}, {severity}, {cctv_name} 치환
+    - 값이 없으면 "" 로 치환
+    """
+    out = text or ""
+    for k, v in (vars_map or {}).items():
+        out = out.replace("{" + str(k) + "}", "" if v is None else str(v))
+    return out
+
+
+def build_sms_vars_from_event(cur, event_id: int) -> Dict[str, Any]:
+    """
+    event + cctv 조인해서 템플릿 변수 구성
+    - 스키마 근거: event.detected_at, event.level, cctv.location, cctv.group_no, cctv.cctv_index
+    - {cctv_name}은 DB에 없어서 조합(추측입니다)
+    """
+    cur.execute(
+        """
+        SELECT
+          e.id AS event_id,
+          e.level,
+          e.event_type,
+          e.detected_at,
+          e.cctv_id,
+          c.group_no,
+          c.cctv_index,
+          c.device_id,
+          c.location
+        FROM event e
+        LEFT JOIN cctv c ON c.id = e.cctv_id
+        WHERE e.id=%s
+        LIMIT 1
+        """,
+        (event_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return {}
+
+    level = row.get("level")
+    severity = "경고" if int(level or 0) == 1 else ("화재" if int(level or 0) == 2 else str(level))
+
+    detected_at = row.get("detected_at")
+    # datetime -> 문자열 (ISO 비슷하게)
+    time_str = detected_at.isoformat(sep=" ", timespec="seconds") if detected_at else ""
+
+    group_no = row.get("group_no")
+    cctv_index = row.get("cctv_index")
+
+    # {cctv_name}: DB에 없어서 조합(추측입니다)
+    cctv_name = ""
+    if group_no is not None and cctv_index is not None:
+        cctv_name = f"{group_no}-{cctv_index}"
+
+    return {
+        "location": row.get("location") or "",
+        "time": time_str,
+        "severity": severity,
+        "cctv_name": cctv_name,
+        # 필요 시 확장 가능(현재 UI 변수에 없는 값들은 기본 미사용)
+        "event_type": row.get("event_type") or "",
+        "event_id": row.get("event_id") or "",
+    }
+
 
 # =========================
 # 4) Idempotency helpers
@@ -287,27 +481,43 @@ def get_last_manual_send_at(cur, event_id: int) -> Optional[datetime]:
 
 def manual_cooldown_blocked(cur, event_id: int, cooldown_sec: int) -> Tuple[bool, int, Optional[datetime]]:
     """
-    쿨다운 멱등 판단:
-    - cooldown_sec <= 0 이면 차단하지 않음
-    - last_manual_send_at 이 cutoff 이후면 차단
+    쿨다운 멱등 판단 (DB가 remaining 계산)
     반환: (blocked, remaining_sec, last_at)
     """
     if cooldown_sec <= 0:
         return False, 0, None
 
-    last_at = get_last_manual_send_at(cur, event_id)
-    if not last_at:
+    cur.execute(
+        """
+        SELECT
+          created_at,
+          GREATEST(0, %s - TIMESTAMPDIFF(SECOND, created_at, NOW())) AS remaining_sec
+        FROM event_action_log
+        WHERE event_id=%s
+          AND action_type='SEND_SMS'
+          AND detail LIKE %s
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (cooldown_sec, event_id, _like_mode("MANUAL")),
+    )
+    row = cur.fetchone()
+    if not row:
         return False, 0, None
 
-    now = datetime.utcnow()
-    cutoff = now - timedelta(seconds=cooldown_sec)
+    last_at = row.get("created_at") if isinstance(row, dict) else row[0]
+    remaining = row.get("remaining_sec") if isinstance(row, dict) else row[1]
 
-    if last_at >= cutoff:
-        elapsed = int((now - last_at).total_seconds())
-        remaining = max(0, cooldown_sec - elapsed)
-        return True, remaining, last_at
+    try:
+        remaining_i = int(remaining or 0)
+    except Exception:
+        remaining_i = 0
 
+    if remaining_i > 0:
+        return True, remaining_i, last_at
     return False, 0, last_at
+
+
 
 
 # =========================

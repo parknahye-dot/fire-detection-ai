@@ -12,7 +12,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:8001', // ✅ backend-dev로 변경
+        target: 'http://localhost:8000', // ✅ backend-dev:8001 / backend:8000
         changeOrigin: true,
         ws: true,
       },

@@ -157,3 +157,29 @@ npm run dev
   - MySQL CLI 기본 charset이 `latin1`이면 조회 결과가 `???`로 보일 수 있습니다.
   - `mysql --default-character-set=utf8mb4`로 실행하면 정상 출력됩니다(데이터 손상 아님).
 
+---
+## [2026-01-04] FE ↔ BE SMS 발송 정책 변경 반영 (개념 변경 없음)
+
+### 배경
+- 0단계(이벤트 없음) SMS 발송 시, FE에서 message를 직접 생성하던 구조 제거
+- 템플릿 선택 및 문구 생성은 **Backend에서 강제**하도록 정책 확정
+
+### FE 변경 사항 (확정)
+- FE는 **message / template_id를 생성하거나 전달하지 않는다**
+- FE는 아래 정보만 전달한다.
+  - event 존재 시: `event_id` → `/api/sms/send`
+  - event 없음(0단계): `cctv_id` → `/api/sms/manual-send`
+
+### UI 영향
+- CCTV 상세 모달의 “전송” 버튼 동작은 유지
+- 단계별 표시 문구:
+  - 0단계: 이상없음
+  - 1단계: 화재의심
+  - 2단계: 화재경보
+- 실제 SMS 문구는 Backend 템플릿 렌더 결과를 기준으로 함
+
+### 검증 상태
+- backend-dev(8001) / backend(8000) 모두에서 API 응답 및 kakao_send_log 적재 확인
+- 실발송 실패 케이스는 Solapi 잔액 부족(NotEnoughBalance)로 확인됨 (코드 이슈 아님)
+
+---

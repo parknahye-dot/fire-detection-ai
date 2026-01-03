@@ -17,9 +17,6 @@
 
     <!-- ===============================
          CCTV 그리드 (Mosaic 1연결)
-         - 화면은 4x3 모자이크 1장으로 표시
-         - ✅ 박스는 서버에서 그려서 송출(/mosaic.mjpg)
-         - 클릭 영역만 12칸 오버레이로 나눔
     =============================== -->
     <div class="cctv-grid mosaic-grid">
       <div class="mosaic-wrap">
@@ -54,8 +51,7 @@
     </div>
 
     <!-- ===============================
-         CCTV 상세 모달 (개별 스트림 1개만 연결)
-         - ✅ 박스는 서버에서 그려서 송출(.mjpg)
+         CCTV 상세 모달
     =============================== -->
     <div v-if="isModalOpen" class="modal-overlay" @click.self="closeModal">
       <div class="modal-box">
@@ -132,9 +128,10 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 
 /**
  * 목표
- * - ✅ 그리드는 mosaic 1연결로 12칸을 항상 동시에 표시
- * - ✅ 그리드/모달 모두 "서버가 박스를 그린 MJPEG"를 그대로 표시
+ * - 그리드는 mosaic 1연결로 12칸 표시
+ * - 그리드/모달 모두 "서버가 박스를 그린 MJPEG" 표시
  * - WS 이벤트 수신 시 해당 slot 모달 자동 오픈
+ * - ✅ 수동발송: 이벤트가 없어도(0단계) 가능해야 함
  */
 
 const SLOTS_PER_GROUP = 12;
@@ -143,48 +140,30 @@ const selectedGroup = ref(1);
 const selectedIndex = ref(null);
 const isModalOpen = ref(false);
 
-// ✅ 그리드(모자이크) 상태
 const mosaicStatus = ref("connecting"); // connecting|online|offline
+const modalStatus = ref("connecting");  // connecting|online|offline
 
-// ✅ 모달(개별 스트림) 상태
-const modalStatus = ref("connecting"); // connecting|online|offline
-
-// ✅ 모달 src
 const modalSrc = ref("");
-
-// ✅ 강제 재생성용 key
 const modalKey = ref(0);
-
-// ✅ group 변경 시 mosaic 캐시 방지용
 const mosaicKey = ref(0);
 
-// ✅ /api 상대경로 고정
 const mosaicUrl = (group) => `/api/streams/${group}/mosaic.mjpg`;
 const streamUrl = (group, slot) => `/api/streams/${group}/${slot}.mjpg`;
 
-// =========================
-// ✅ CCTV 메타(/api/cctv) 로드 결과
-// - slotMeta[slot] = { id(cctv_id), location }
-// =========================
+// CCTV 메타
 const slotMeta = ref({}); // { [slot:number]: { id:number, location:string|null } }
 
-// =========================
-// ✅ Active 이벤트(/api/events/active/list) 로드 결과
-// - activeBySlot[slot] = { event_id, level, event_type, status }
-// =========================
+// Active 이벤트
 const activeBySlot = ref({}); // { [slot:number]: { event_id:number, level:number, event_type:string, status:string } }
 
-// =========================
-// Mosaic src
-// =========================
+// ✅ 모달에서 사용할 event_id를 모달 오픈 시점에 고정 저장
+const modalEventId = ref(null);
+
 const mosaicSrc = computed(() => {
   const g = selectedGroup.value;
   return `${mosaicUrl(g)}?ts=${mosaicKey.value}`;
 });
 
-// =========================
-// UI helpers
-// =========================
 function slotLocation(slot) {
   const meta = slotMeta.value[slot];
   const loc = meta?.location;
@@ -234,9 +213,9 @@ const modalLevelText = computed(() => {
   return "-";
 });
 
-// =========================
+// -------------------------
 // API loaders
-// =========================
+// -------------------------
 async function loadCctvMeta(groupNo) {
   try {
     const res = await fetch(`/api/cctv?group_no=${groupNo}&limit=200&offset=0&_ts=${Date.now()}`, { cache: "no-store" });
@@ -288,16 +267,20 @@ async function refreshGroupData(groupNo) {
   await loadActiveEvents(groupNo);
 }
 
-// =========================
+// -------------------------
 // Modal open/close
-// =========================
+// -------------------------
 const openModal = async (slot) => {
   selectedIndex.value = slot;
   modalStatus.value = "connecting";
   isModalOpen.value = true;
 
-  // 모달 열 때 active 최신화
+  // active 최신화
   await loadActiveEvents(selectedGroup.value);
+
+  // ✅ 모달 오픈 시점에 event_id 고정 저장(없으면 null)
+  const a = activeBySlot.value?.[slot];
+  modalEventId.value = a?.event_id ? Number(a.event_id) : null;
 
   // 스트림 연결
   modalKey.value += 1;
@@ -310,18 +293,18 @@ const closeModal = async () => {
   isModalOpen.value = false;
   selectedIndex.value = null;
   modalStatus.value = "connecting";
+  modalEventId.value = null;
 };
 
-// =========================
+// -------------------------
 // Mosaic/Modal handlers
-// =========================
+// -------------------------
 const onMosaicOk = () => { mosaicStatus.value = "online"; };
 const onMosaicError = () => { mosaicStatus.value = "offline"; };
 
 const onModalOk = () => { modalStatus.value = "online"; };
 const onModalError = () => { modalStatus.value = "offline"; };
 
-// 상단 상태표시는 mosaic 기준
 const statusText = computed(() => {
   if (mosaicStatus.value === "online") return "연동됨";
   if (mosaicStatus.value === "connecting") return "연동 중";
@@ -340,9 +323,9 @@ const modalStatusText = computed(() => {
   return "연동 끊김";
 });
 
-// =========================
+// -------------------------
 // Group 변경 시
-// =========================
+// -------------------------
 watch(
   selectedGroup,
   async (g) => {
@@ -355,9 +338,9 @@ watch(
   { immediate: true }
 );
 
-// =========================
+// -------------------------
 // WS: 이벤트 수신 시 자동 모달 오픈
-// =========================
+// -------------------------
 let ws = null;
 let wsRetryTimer = null;
 
@@ -378,7 +361,6 @@ function connectWs() {
       const raw = String(msg?.type || "").toUpperCase();
       const t = raw.startsWith("EVENT_") ? raw.slice("EVENT_".length) : raw;
 
-      // active 최신화(서버 기준)
       await loadActiveEvents(selectedGroup.value);
 
       if (t === "CREATED" || t === "PROMOTED") {
@@ -414,24 +396,123 @@ onBeforeUnmount(() => {
   modalSrc.value = "";
 });
 
-// =========================
-// SMS 전송 버튼(더미 유지)
-// =========================
+// -------------------------
+// SMS 전송 버튼 (실제 API 호출)
+// - event_id 있으면 /api/sms/send
+// - event_id 없으면(0단계) /api/sms/manual-send
+// -------------------------
 const sendState = ref("idle"); // idle | loading | success | error
+let resetTimerId = null;
 
-const sendAlert = () => {
+function scheduleReset(ms = 2000) {
+  if (resetTimerId) clearTimeout(resetTimerId);
+  resetTimerId = setTimeout(() => {
+    sendState.value = "idle";
+    resetTimerId = null;
+  }, ms);
+}
+
+onBeforeUnmount(() => {
+  if (resetTimerId) clearTimeout(resetTimerId);
+  resetTimerId = null;
+});
+
+async function postJson(url, payload) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  });
+
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+
+  return { res, text, json };
+}
+
+function buildFallbackManualMessage() {
+  const now = new Date();
+  const slot = selectedIndex.value ? Number(selectedIndex.value) : null;
+  const cctvId = modalCctvIdText.value;
+  const loc = modalLocationText.value;
+  const g = selectedGroup.value;
+
+  return [
+    "[수동 발송]",
+    `시간: ${now.toLocaleString()}`,
+    `그룹-슬롯: ${g}-${slot ?? "-"}`,
+    `CCTV ID: ${cctvId}`,
+    `위치: ${loc}`,
+    "내용: 현장 확인 필요",
+  ].join("\n");
+}
+
+const sendAlert = async () => {
   if (sendState.value === "loading") return;
   sendState.value = "loading";
 
-  setTimeout(() => {
-    const isSuccess = Math.random() > 0.3;
-    sendState.value = isSuccess ? "success" : "error";
+  try {
+    const eventId = modalEventId.value ? Number(modalEventId.value) : null;
 
-    setTimeout(() => {
-      sendState.value = "idle";
-    }, 2000);
-  }, 1500);
+    // ✅ event 있으면 이벤트 기반 발송
+    if (eventId) {
+      const { res, json, text } = await postJson(`/api/sms/send?_ts=${Date.now()}`, {
+        event_id: eventId,
+        dry_run: false // ✅ 기본은 무조건 true (돈 나가는거 방지)
+      });
+
+      if (res.ok && json?.ok === true) {
+        sendState.value = "success";
+        scheduleReset(2000);
+        return;
+      }
+
+      console.error("[SMS] /send FAIL", res.status, text, json);
+      sendState.value = "error";
+      scheduleReset(2000);
+      return;
+    }
+
+    // ✅ event 없으면(0단계) 이벤트 없는 수동발송
+    // - FE는 message 생성 금지
+    // - cctv_id만 보낸다 (템플릿 선택/문구 생성은 Backend 강제)
+    const cctvId = Number(modalCctvIdText.value || 0);
+
+    if (!cctvId) {
+      console.error("[SMS] 0단계 발송 실패: cctv_id 없음", {
+        modalCctvIdText: modalCctvIdText.value,
+        group: selectedGroup.value,
+        slot: selectedIndex.value,
+      });
+      sendState.value = "error";
+      scheduleReset(2000);
+      return;
+    }
+
+    const { res, json, text } = await postJson(`/api/sms/manual-send?_ts=${Date.now()}`, {
+      cctv_id: cctvId,
+      dry_run: false // ✅ 기본은 무조건 true
+    });
+
+    if (res.ok && json?.ok === true) {
+      sendState.value = "success";
+      scheduleReset(2000);
+      return;
+    }
+
+    console.error("[SMS] /manual-send FAIL", res.status, text, json);
+    sendState.value = "error";
+    scheduleReset(2000);
+  } catch (e) {
+    console.error("[SMS] EXCEPTION", e);
+    sendState.value = "error";
+    scheduleReset(2000);
+  }
 };
+
+
 </script>
 
 <style scoped>
@@ -489,13 +570,13 @@ select.group-select {
 .mosaic-grid {
   flex: 1;
   padding: 6px;
-  display: flex;           /* ✅ wrap이 높이를 비율로 잡을 수 있게 */
+  display: flex;
 }
 
 .mosaic-wrap {
   position: relative;
   width: 100%;
-  aspect-ratio: 64 / 27;   /* ✅ mosaic(1280x540)과 동일 비율 */
+  aspect-ratio: 64 / 27;
   background: #000;
   overflow: hidden;
   border-radius: 6px;
@@ -548,13 +629,8 @@ select.group-select {
   background: rgba(0, 0, 0, 0.35);
 }
 
-.cell-location {
-  left: 6px;
-}
-
-.cell-name {
-  right: 6px;
-}
+.cell-location { left: 6px; }
+.cell-name { right: 6px; }
 
 .mosaic-fallback {
   position: absolute;

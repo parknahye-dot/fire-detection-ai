@@ -1319,3 +1319,30 @@ fire-project/
 - PATCH 호출 시 DB 값이 즉시 반영됨을 확인했다.
 - backend-dev 재기동 이후에도 값이 유지됨을 확인했다.
 - OFF 상태에서는 AUTO 발송이 시도되지 않으며 `{auto_enabled:false}` 응답을 반환한다.
+
+
+
+---
+
+## (추가) 2026-01-04 SMS(솔라피) 발송/로그/템플릿 정책 반영
+
+### 정책(확정)
+- **템플릿은 Backend가 강제 선택**합니다.
+  - 이벤트 **0~1단계 → template_no=1(경고 템플릿)**
+  - 이벤트 **2단계 → template_no=2(화재 템플릿)**
+- **0단계(이벤트 없음) 수동발송은 FE가 message를 만들지 않습니다.**
+  - FE → `/api/sms/manual-send` 호출 시 **`cctv_id`만 전달**합니다.
+  - Backend는 **`cctv_id` 기반으로 템플릿 치환 변수(vars) 생성** 후 템플릿 렌더링하여 발송합니다.
+- 단계 문구(표시/전송 공통)
+  - 0단계: **이상없음**
+  - 1단계: **화재의심**
+  - 2단계: **화재경보**
+
+### 로그 저장(검증)
+- `/api/sms/manual-send` 호출 시 `kakao_send_log`에 **event_id=NULL**로 기록됩니다.
+- `/api/sms/send` 호출 시 `kakao_send_log`에 **event_id=요청 이벤트**로 기록됩니다.
+- `kakao_template`는 template_no(1,2) 기준이며, 실제 사용된 `template_id`는 해당 template_no의 **active=1인 행의 id**입니다.
+
+### 실발송 관련 메모
+- `dry_run=false`인데도 미수신이면, 우선 Solapi 응답을 확인합니다.
+- 실제 실패 예: `NotEnoughBalance` (보유 잔액/포인트 부족)

@@ -37,6 +37,25 @@ def _as_json(v) -> str:
         return json.dumps({"_raw": str(v)}, ensure_ascii=False, separators=(",", ":"))
 
 
+def _has_column(cur, table: str, column: str) -> bool:
+    """
+    DB 테이블에 특정 컬럼이 존재하는지 런타임에 확인.
+    - request_id 컬럼이 없는 환경에서도 500 없이 동작시키기 위한 최소 장치
+    """
+    cur.execute(
+        """
+        SELECT 1
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = %s
+          AND COLUMN_NAME = %s
+        LIMIT 1
+        """.strip(),
+        (table, column),
+    )
+    return cur.fetchone() is not None
+
+
 def _severity_text(level: int | None) -> str:
     """
     정책 고정:
@@ -303,23 +322,43 @@ def send_sms_api(payload: SmsSendIn):
             )
 
             # 7) kakao_send_log 기록 (event_id NOT NULL)
-            cur.execute(
-                """
-                INSERT INTO kakao_send_log
-                  (event_id, template_id, user_id, request_id, send_type, is_force_send, result_json)
-                VALUES
-                  (%s, %s, %s, %s, %s, %s, %s)
-                """.strip(),
-                (
-                    payload.event_id,
-                    int(chosen_template_id),
-                    None,
-                    request_id,
-                    "MANUAL",
-                    1,
-                    _as_json(result),
-                ),
-            )
+            log_table = "kakao_send_log"
+            if _has_column(cur, log_table, "request_id"):
+                cur.execute(
+                    """
+                    INSERT INTO kakao_send_log
+                      (event_id, template_id, user_id, request_id, send_type, is_force_send, result_json)
+                    VALUES
+                      (%s, %s, %s, %s, %s, %s, %s)
+                    """.strip(),
+                    (
+                        payload.event_id,
+                        int(chosen_template_id),
+                        None,
+                        request_id,
+                        "MANUAL",
+                        1,
+                        _as_json(result),
+                    ),
+                )
+            else:
+                # ✅ request_id 컬럼이 없으면 제외하고 INSERT
+                cur.execute(
+                    """
+                    INSERT INTO kakao_send_log
+                      (event_id, template_id, user_id, send_type, is_force_send, result_json)
+                    VALUES
+                      (%s, %s, %s, %s, %s, %s)
+                    """.strip(),
+                    (
+                        payload.event_id,
+                        int(chosen_template_id),
+                        None,
+                        "MANUAL",
+                        1,
+                        _as_json(result),
+                    ),
+                )
 
         conn.commit()
 
@@ -420,23 +459,43 @@ def manual_send_no_event(payload: SmsManualSendIn):
             )
 
             # 5) kakao_send_log 기록 (event_id NULL)
-            cur.execute(
-                """
-                INSERT INTO kakao_send_log
-                  (event_id, template_id, user_id, request_id, send_type, is_force_send, result_json)
-                VALUES
-                  (%s, %s, %s, %s, %s, %s, %s)
-                """.strip(),
-                (
-                    None,
-                    int(chosen_template_id),
-                    None,
-                    request_id,
-                    "MANUAL",
-                    1,
-                    _as_json(result),
-                ),
-            )
+            log_table = "kakao_send_log"
+            if _has_column(cur, log_table, "request_id"):
+                cur.execute(
+                    """
+                    INSERT INTO kakao_send_log
+                      (event_id, template_id, user_id, request_id, send_type, is_force_send, result_json)
+                    VALUES
+                      (%s, %s, %s, %s, %s, %s, %s)
+                    """.strip(),
+                    (
+                        None,
+                        int(chosen_template_id),
+                        None,
+                        request_id,
+                        "MANUAL",
+                        1,
+                        _as_json(result),
+                    ),
+                )
+            else:
+                # ✅ request_id 컬럼이 없으면 제외하고 INSERT
+                cur.execute(
+                    """
+                    INSERT INTO kakao_send_log
+                      (event_id, template_id, user_id, send_type, is_force_send, result_json)
+                    VALUES
+                      (%s, %s, %s, %s, %s, %s)
+                    """.strip(),
+                    (
+                        None,
+                        int(chosen_template_id),
+                        None,
+                        "MANUAL",
+                        1,
+                        _as_json(result),
+                    ),
+                )
 
         conn.commit()
 

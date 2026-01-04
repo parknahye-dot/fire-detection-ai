@@ -10,6 +10,7 @@
           type="text"
           v-model="userId"
           placeholder="아이디를 입력하세요"
+          :disabled="isSubmitting"
         />
       </div>
 
@@ -20,16 +21,18 @@
           type="text"
           v-model="company"
           placeholder="회사명을 입력하세요"
+          :disabled="isSubmitting"
+          @keydown.enter.prevent="verifyUser"
         />
       </div>
 
       <!-- 확인 버튼 -->
       <button
         class="find-btn"
-        :disabled="!isValid"
+        :disabled="!isValid || isSubmitting"
         @click="verifyUser"
       >
-        확인
+        {{ isSubmitting ? '확인 중...' : '확인' }}
       </button>
 
       <!-- 에러 메시지 -->
@@ -50,35 +53,73 @@ const router = useRouter()
 const userId = ref('')
 const company = ref('')
 
-/* 에러 */
+/* 상태 */
 const errorMessage = ref('')
+const isSubmitting = ref(false)
 
 /* ✅ 유효성 검사 (아이디 + 회사명) */
 const isValid = computed(() => {
-  return (
-    userId.value.trim() !== '' &&
-    company.value.trim() !== ''
-  )
+  return userId.value.trim() !== '' && company.value.trim() !== ''
 })
 
-/* 🔧 사용자 확인 (더미 → 나중에 API 연동) */
-const verifyUser = () => {
+/* ✅ 서버 응답을 안전하게 파싱 */
+async function safeJson(res) {
+  try {
+    return await res.json()
+  } catch (e) {
+    return null
+  }
+}
+
+/*
+  ✅ 핵심 변경:
+  - 기존: 입력만 하면 /resetpw 이동
+  - 변경: POST /api/users/verify 로 "아이디+회사명" 서버 검증 성공 시에만 이동
+  - 실패 시: errorMessage 표시 + 이동 금지
+*/
+const verifyUser = async () => {
+  if (isSubmitting.value) return
   errorMessage.value = ''
 
-  // ✅ 나중에 API로 교체
-  if (
-    userId.value === 'admin' &&
-    company.value === 'test'
-  ) {
-    // 비밀번호 재설정 페이지로 이동
-    router.push({
-      path: '/resetpw',
-      query: {
-        userId: userId.value
-      }
+  const uid = userId.value.trim()
+  const comp = company.value.trim()
+
+  if (!uid || !comp) {
+    errorMessage.value = '아이디와 회사명을 입력해주세요.'
+    return
+  }
+
+  isSubmitting.value = true
+  try {
+    const res = await fetch(`/api/users/verify?_ts=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // ✅ BE(users_auth.py) 기준: payload.userId, payload.company_name
+      body: JSON.stringify({ userId: uid, company_name: comp }),
     })
-  } else {
-    errorMessage.value = '입력한 정보와 일치하는 회원이 없습니다.'
+
+    const json = await safeJson(res)
+
+    // ✅ 성공 조건: HTTP 200 + { ok: true }
+    if (res.ok && json?.ok === true) {
+      // resetpw 쪽에서 userId가 필요하면 유지 (기존 동작 유지)
+      // (query 대신 sessionStorage도 가능하지만 지금은 기존 방식 유지)
+      router.push({
+        path: '/resetpw',
+        query: { userId: uid },
+      })
+      return
+    }
+
+    // ❌ 실패: 이동 금지
+    errorMessage.value =
+      json?.error?.message ||
+      json?.message ||
+      '아이디 또는 회사명이 일치하지 않습니다.'
+  } catch (e) {
+    errorMessage.value = '서버 통신에 실패했습니다. 잠시 후 다시 시도해주세요.'
+  } finally {
+    isSubmitting.value = false
   }
 }
 </script>

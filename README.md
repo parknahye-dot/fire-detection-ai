@@ -17,6 +17,79 @@
 
 ---
 
+## Quick Start (시연/원클릭 기준: 8000)
+
+> 목표: **docker compose up 한 번 + FE 실행 한 번 + AI 실행 한 번**으로 전체 기능이 동작하는 상태를 만든다.  
+> 기준 포트: **backend=8000** (backend-dev=8001은 검증용 옵션)
+
+### 0) 전제
+- WSL/Ubuntu 기준 명령입니다.
+- DB/BE는 Docker Compose로 기동합니다.
+- FE는 Vite dev 서버로 기동합니다. (Electron 패키징 전 단계)
+
+---
+
+### 1) Backend + DB 기동 (8000)
+```bash
+cd ~/Projects/fire-project
+docker compose up -d --build db backend
+docker compose ps
+curl -s http://localhost:8000/api/health | python3 -m json.tool
+```
+
+> 필요 시(개발/검증용): backend-dev(8001)
+```bash
+# 선택: 개발/검증용
+docker compose up -d --build backend-dev
+curl -s http://localhost:8001/api/health | python3 -m json.tool
+```
+
+---
+
+### 2) Frontend 기동 (proxy → backend:8000)
+```bash
+cd ~/Projects/fire-project/frontend
+npm install
+npm run dev
+```
+
+- FE는 항상 상대경로(`/api/*`)로 호출합니다.
+- `frontend/vite.config.js` proxy target은 `http://localhost:8000`으로 고정합니다.
+
+---
+
+### 3) AI 추론 실행 (events 생성 → FE 실시간 반영)
+> WSL 환경에서는 `python` 대신 **python3** 를 사용합니다.
+
+```bash
+cd ~/Projects/fire-project
+python3 scripts/ai_send_event_normalized.py   --api http://localhost:8000   --source-mode mjpeg   --group-no 1   --slots "8"   --weights weights/fire4.pt   --imgsz 640   --conf 0.20   --every 1   --streak 1   --cooldown-sec 0   --fire-score-min 0.50   --smoke-score-min 0.50   --poll-sleep 0.05   --debug
+```
+
+---
+
+### 4) 기능 빠른 점검 체크
+```bash
+# CCTV 목록
+curl -s "http://localhost:8000/api/cctv?group_no=1&limit=200&offset=0" | python3 -m json.tool
+
+# 활성 이벤트(그룹)
+curl -s "http://localhost:8000/api/events/active/list?group_no=1" | python3 -m json.tool
+
+# 사용자 검증(비밀번호 찾기 게이트)
+curl -s -X POST "http://localhost:8000/api/users/verify"   -H "Content-Type: application/json"   -d '{"userId":"admin","company_name":"테스트회사2"}' | python3 -m json.tool
+```
+
+---
+
+### 5) 종료/정리
+```bash
+cd ~/Projects/fire-project
+docker compose down
+```
+
+---
+
 ## Run (Docker Compose)
 
 > 프로젝트는 Docker Compose 기반으로 실행됩니다.
@@ -445,3 +518,15 @@ python scripts/ai_send_event_normalized.py \
 - 모든 문구·단계·치환 변수는 Backend 단일 기준
 
 ---
+
+## [2026-01-05] 시연/배포 기준 최종 정리 (통합)
+
+- **backend-dev(8001)** 에서 검증된 모든 변경 사항은 **backend(8000)** 로 이관 완료.
+- 시연/운영/패키징(Electron) 기준 포트는 **8000 단일**로 고정한다.
+- Frontend는 항상 상대경로(`/api/*`)를 사용하며,
+  Vite dev / Electron / 배포 환경 모두에서 동일하게 동작한다.
+- AI 추론 스크립트 실행 시:
+  - WSL/Ubuntu 환경에서는 `python` 대신 **`python3`** 사용
+  - API 대상은 `--api http://localhost:8000` 기준으로 실행한다.
+
+(기존 정책/내용 변경 없음, 통합 시연 기준만 명시적으로 고정)

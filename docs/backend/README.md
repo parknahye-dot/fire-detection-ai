@@ -370,3 +370,36 @@ Frontend 연동 세부 사항은 `docs/frontend/*` 문서에서 별도로 관리
   - 0단계 manual-send: `event_id=NULL`
   - 이벤트 기반 send: `event_id=해당 event_id`
 - 실발송은 Solapi 잔액/포인트 상태에 따라 실패할 수 있습니다(예: NotEnoughBalance).
+
+
+---
+
+## 2026-01-05 시연 기준 포트 단일화(backend=8000)
+
+현재 FE의 Vite proxy target이 `http://localhost:8000`으로 설정되어 있어, **시연은 backend(8000) 기준으로 진행**할 수 있습니다.
+
+### 현재 확인된 상태(AS-IS)
+- `backend` : `0.0.0.0:8000->8000` (Up)
+- `backend-dev` : 중지(Stop)
+- `db` : `0.0.0.0:13306->3306` (healthy)
+
+### AI 실행 스크립트(WSL)
+WSL에서 `python`이 없는 경우가 있으므로 아래처럼 `python3`로 실행합니다.
+
+```bash
+python3 scripts/ai_send_event_normalized.py \
+  --api http://localhost:8000 \
+  --source-mode mjpeg \
+  --group-no 1 \
+  --slots "8" \
+  --weights weights/fire4.pt \
+  --imgsz 640 \
+  --conf 0.20 \
+  --every 1 \
+  --streak 1 \
+  --cooldown-sec 0 \
+  --fire-score-min 0.50 \
+  --smoke-score-min 0.50 \
+  --poll-sleep 0.05 \
+  --debug
+```

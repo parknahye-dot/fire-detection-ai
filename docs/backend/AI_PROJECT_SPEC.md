@@ -1346,3 +1346,32 @@ fire-project/
 ### 실발송 관련 메모
 - `dry_run=false`인데도 미수신이면, 우선 Solapi 응답을 확인합니다.
 - 실제 실패 예: `NotEnoughBalance` (보유 잔액/포인트 부족)
+
+
+---
+
+## (업데이트) 2026-01-05 backend-dev(8001) 정리 및 backend(8000) 단일 시연 기준
+
+### 확인된 사실(AS-IS)
+- `frontend/vite.config.js`의 프록시 target이 **`http://localhost:8000`** 으로 설정되어 있음.
+- `docker compose stop backend-dev` 수행으로 `backend-dev(8001)` 컨테이너를 중지한 상태에서,
+  FE → BE 호출이 **backend(8000)** 기준으로 동작하는 로그가 확인됨.
+- 프로젝트 내에서 `8001` 참조 위치를 `rg`로 점검했으며, 남아있는 `8001`은 주로 아래 용도임:
+  - `docker-compose.yml`의 `backend-dev` 서비스 정의(포트 8001)
+  - 문서(`docs/*`) 내 개발/검증 예시
+  - AI 실행 스크립트의 `--api` 예시(help 문구)
+
+### 관측 로그
+- `backend(8000)` 로그에서 아래 호출들이 200으로 관측됨:
+  - `GET /api/streams/1/mosaic.mjpg`
+  - `GET /api/cctv?group_no=1...`
+  - `GET /api/events/active/list?group_no=1...`
+  - `WS  /api/ws/events`
+  - `POST /api/users/verify`
+- `POST /api/sms/manual-send`는 동일 엔드포인트에서 **500(Unknown column 'request_id')** 와 **200 OK**가 모두 관측됨.
+  - 500 응답 예: `(1054, "Unknown column 'request_id' in 'field list'")`
+  - 이 시점의 정확한 원인은 문서만으로 확정 불가(코드/DB 스키마 불일치 가능성)이며, 추가 확인이 필요함.
+
+### AI 추론 실행 스크립트 실행 시 주의(WSL)
+- WSL Ubuntu에서 `python` 명령이 없는 경우가 있어, 실행은 **`python3`** 기준으로 수행해야 함.
+- 시연(backend=8000) 기준으로는 `--api http://localhost:8000` 으로 실행한다.

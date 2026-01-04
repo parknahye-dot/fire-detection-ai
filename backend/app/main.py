@@ -16,6 +16,8 @@ from app.routers.streams import router as streams_router      # ✅ 추가(MJPEG
 from app.services.event_session import start_session_monitor
 from app.routers import debug_overlay
 from app.routers.system_setting import router as system_setting_router
+from app.routers.users import router as users_router
+from app.routers import users_auth
 
 app = FastAPI()
 
@@ -32,6 +34,8 @@ app.include_router(ws_events_router)   # ✅ 추가(이미 반영됨)
 app.include_router(streams_router)     # ✅ 추가(MJPEG)
 app.include_router(debug_overlay.router)
 app.include_router(system_setting_router)
+app.include_router(users_router)
+app.include_router(users_auth.router)
 
 
 def _code_from_status(status_code: int) -> str:

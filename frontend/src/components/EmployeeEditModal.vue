@@ -36,6 +36,12 @@
               <span v-if="isPhoneChecked" class="check-icon">✔</span>
             </div>
 
+            <!--
+              ✅ 주의(정책 일치)
+              - Backend가 단일 기준으로 "중복/유효성"을 최종 판단합니다.
+              - 이 버튼은 서버에 중복확인 API가 없는 상태에서 "확정"을 만들지 않도록,
+                UX만 유지하고 실제 중복 여부는 저장(PATCH) 결과로만 판단합니다.
+            -->
             <button
               type="button"
               class="id-check-btn"
@@ -90,9 +96,11 @@ const props = defineProps({
   },
 });
 
+// ✅ 부모(ProfileView)가 API(PATCH)를 단일 책임으로 처리합니다.
+// ✅ 이 모달은 "입력 UI + 검증 + emit(save)"만 수행합니다.
 const emit = defineEmits(["save", "close"]);
 
-// ✅ 전화번호는 FE에서 포맷, BE로는 digits-only로 보냄
+// ✅ 전화번호는 FE에서 포맷, BE로는 부모가 digits-only로 보냄
 const phoneRegex = /^01[0-9]-\d{3,4}-\d{4}$/;
 
 const form = reactive({
@@ -143,10 +151,12 @@ watch(
     form.phone = formatPhoneNumber(p);
 
     // enabled / sms_enabled 둘 다 흡수
-    form.enabled = typeof emp.sms_enabled !== "undefined" ? !!emp.sms_enabled : !!emp.enabled;
+    form.enabled =
+      typeof emp.sms_enabled !== "undefined" ? !!emp.sms_enabled : !!emp.enabled;
 
     originalPhone.value = form.phone;
 
+    // 초기 상태는 기존값이므로 체크된 상태로 표시
     isPhoneChecked.value = true;
     phoneCheckedByEnter.value = false;
     errors.phone = "";
@@ -157,6 +167,7 @@ watch(
 
 const onPhoneInput = (e) => {
   form.phone = formatPhoneNumber(e.target.value);
+  // 기존 번호와 동일하면 "확인된 상태"로 표시
   isPhoneChecked.value = form.phone === originalPhone.value;
   phoneCheckedByEnter.value = false;
   errors.phone = "";
@@ -178,13 +189,30 @@ const onPhoneEnter = () => {
     return;
   }
 
-  // ✅ 기존 중복확인 UI는 유지하되, 실데이터 기준은 BE(409)로 판단
+  // ✅ Enter는 UX 편의를 위한 표시만 처리합니다.
+  // 실제 중복 여부는 부모가 PATCH 결과(예: 409)로 확정합니다.
   isPhoneChecked.value = true;
   phoneCheckedByEnter.value = true;
   errors.phone = "";
 };
 
-const handleSave = async () => {
+const checkDuplicatePhone = () => {
+  // ✅ 서버 중복확인 API가 없는 상태에서 "확정"을 만들지 않기 위한 처리
+  if (!form.phone) {
+    errors.phone = "연락처를 입력하세요.";
+    return;
+  }
+  if (!isPhoneValid.value) {
+    errors.phone = "전화번호 형식이 올바르지 않습니다.";
+    return;
+  }
+
+  // 단순 안내(확정 아님): 실제 중복 여부는 저장 시 BE에서 판단
+  errors.phone = "중복 여부는 저장 시 확인됩니다.";
+  isPhoneChecked.value = true;
+};
+
+const handleSave = () => {
   error.value = "";
 
   if (!form.name.trim()) {
@@ -208,46 +236,15 @@ const handleSave = async () => {
     return;
   }
 
-  try {
-    const res = await fetch(`/api/employees/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: form.name,
-        phone_number: digitsOnly(form.phone), // ✅ digits-only
-        sms_enabled: !!form.enabled,          // ✅ DB필드에 맞춤
-      }),
-    });
-
-    const json = await res.json();
-
-    if (!res.ok) {
-      const detail = json?.detail;
-      if (res.status === 409) {
-        errors.phone = "이미 등록된 연락처입니다.";
-        return;
-      }
-      error.value =
-        typeof detail === "string"
-          ? detail
-          : (detail?.message || "저장 실패");
-      return;
-    }
-
-    const item = json?.data?.item;
-    // ✅ 부모(ProfileView)의 applyUpdate가 바로 반영 가능하게 형태 맞춤
-    emit("save", {
-      id: item?.employee_id ?? id,
-      name: item?.name ?? form.name,
-      phone: formatPhoneNumber(item?.phone_number ?? form.phone), // 화면은 하이픈 포맷
-      enabled: !!(item?.sms_enabled ?? form.enabled),
-      department: form.department || "",
-      position: form.position || "",
-      checked: false,
-    });
-  } catch (e) {
-    error.value = String(e);
-  }
+  // ✅ 부모(ProfileView)가 PATCH 수행
+  emit("save", {
+    id,
+    name: form.name,
+    phone: form.phone,          // 하이픈 포함(부모가 digits-only로 변환)
+    enabled: !!form.enabled,    // 부모가 sms_enabled로 매핑
+    department: form.department || "",
+    position: form.position || "",
+  });
 };
 
 const handleClose = () => emit("close");
@@ -267,7 +264,6 @@ const handleKeydown = (e) => {
 onMounted(() => window.addEventListener("keydown", handleKeydown));
 onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
 </script>
-
 
 <style scoped>
 .modal-backdrop {
@@ -450,8 +446,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
 .switch input:checked + .slider::before {
   transform: translateX(18px);
 }
+
 .phone-row {
   margin-bottom: -16px; /* ⭐ 핵심 */
 }
-
 </style>

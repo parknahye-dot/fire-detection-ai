@@ -107,11 +107,11 @@
                 <td>{{ emp.position }}</td>
                 <td>{{ emp.phone }}</td>
                 <td>
+                  <!-- ✅ 목록 토글은 “표시만(disabled)” 고정 -->
                   <label class="switch disabled">
-  <input type="checkbox" :checked="emp.enabled" disabled />
-  <span class="slider"></span>
-</label>
-
+                    <input type="checkbox" :checked="emp.enabled" disabled />
+                    <span class="slider"></span>
+                  </label>
                 </td>
               </tr>
             </tbody>
@@ -127,7 +127,7 @@
     :employees="employees"
     @close="showSearchEmployee = false"
     @edit="openEditEmployee"
-    @delete="confirmDelete"
+    @delete="confirmDeleteFromSearch"
   />
 
   <!-- ================= 직원 추가 ================= -->
@@ -142,7 +142,7 @@
     v-if="showDeleteConfirm"
     title="직원 삭제"
     message="선택한 직원을 삭제하시겠습니까?"
-    @confirm="deleteCheckedEmployees"
+    @confirm="deleteEmployeesConfirmed"
     @cancel="showDeleteConfirm = false"
   />
 
@@ -185,6 +185,15 @@
     confirmText="확인"
     @close="showUserUpdateDone = false"
   />
+
+  <!-- ✅ 정보 수정 실패/입력 오류 Alert -->
+  <AlertModal
+    v-if="showUserValidationError"
+    title="입력 오류"
+    :message="userValidationMessage"
+    confirmText="확인"
+    @close="showUserValidationError = false"
+  />
 </template>
 
 <script setup>
@@ -207,62 +216,80 @@ const fmtPhone = (digits) => {
 };
 
 /* =========================
-   직원 API (BE 기준)
-   - GET  /api/employees
-   - POST /api/employees
-   - PATCH /api/employees/{id}  { sms_enabled: boolean, ... }
-   - DELETE /api/employees/{id}
-   ※ POST/DELETE는 프로젝트에 이미 있을 확률이 높지만,
-     만약 404면 BE 라우터가 아직 없는 겁니다(확실).
+   ✅ 공용: 안전 응답 파서
+   - 204/빈 body에서 res.json() 호출 금지
+   - text 먼저 읽고, JSON이면 파싱
 ========================= */
-const apiGetEmployees = async () => {
-  const res = await fetch("/api/employees");
-  const json = await res.json();
-  if (!json?.ok) throw new Error(json?.detail || "failed to fetch employees");
-  return json.data?.items || [];
+const fetchTextThenJson = async (url, options = {}) => {
+  const res = await fetch(url, options);
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+
+  if (res.status === 204) {
+    return { res, text: "", json: null };
+  }
+
+  const text = await res.text().catch(() => "");
+  if (!text) {
+    return { res, text: "", json: null };
+  }
+
+  if (contentType.includes("application/json")) {
+    try {
+      return { res, text, json: JSON.parse(text) };
+    } catch {
+      return { res, text, json: null };
+    }
+  }
+
+  return { res, text, json: null };
 };
 
-const apiPatchEmployee = async (id, payload) => {
-  const res = await fetch(`/api/employees/${id}`, {
+/* =========================
+   ✅ 사용자 API (BE 기준: /api/users/*)
+   - GET  /api/users/me
+   - PATCH /api/users/me
+========================= */
+const apiGetMe = async () => {
+  const { res, json, text } = await fetchTextThenJson("/api/users/me");
+  if (!res.ok) throw new Error(text || `failed to fetch me (${res.status})`);
+  if (!json?.ok) throw new Error(json?.error?.message || "failed to fetch me");
+  return json.data; // null 가능
+};
+
+const apiPatchMe = async (payload) => {
+  const { res, json, text } = await fetchTextThenJson("/api/users/me", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const json = await res.json();
-  if (!json?.ok) throw new Error(json?.detail || "failed to patch employee");
-  return json.data?.item;
-};
 
-const apiPostEmployee = async (payload) => {
-  const res = await fetch("/api/employees", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const json = await res.json();
-  if (!json?.ok) throw new Error(json?.detail || "failed to create employee");
-  return json.data?.item;
-};
-
-const apiDeleteEmployee = async (id) => {
-  const res = await fetch(`/api/employees/${id}`, { method: "DELETE" });
-  const json = await res.json().catch(() => null);
-
-  // 어떤 BE는 {"ok":true} 대신 204를 줄 수 있어서 처리
-  if (res.status === 204) return true;
-  if (!json?.ok) throw new Error(json?.detail || "failed to delete employee");
-  return true;
+  if (!res.ok) throw new Error(text || `failed to patch me (${res.status})`);
+  if (!json?.ok) throw new Error(json?.error?.message || "failed to patch me");
+  return json.data; // me payload or null
 };
 
 /* ================= 사용자 ================= */
 const user = reactive({
+  // ✅ 화면에 표시되는 값: username(수정 불가)
   id: "admin",
+
+  // ✅ B 정책: 정보수정탭에서도 비번 변경 허용 (new_password로 전송)
   password: "",
   passwordConfirm: "",
+
+  // ✅ BE snake_case ↔ FE camelCase 매핑 대상
   phone: "",
-  company: "OO테크 주식회사",
-  department: "관제센터",
+  company: "",
+  department: "",
 });
+
+/* ✅ 입력 오류 모달 */
+const showUserValidationError = ref(false);
+const userValidationMessage = ref("");
+const openUserValidationError = (msg) => {
+  userValidationMessage.value = msg;
+  showUserValidationError.value = true;
+};
 
 /* ================= 비밀번호 ================= */
 const passwordErrors = reactive({ password: "", confirm: "" });
@@ -303,24 +330,159 @@ const onUserPhoneInput = (e) => {
       : "";
 };
 
-/* ================= 정보 저장 ================= */
+/* =========================
+   ✅ 사용자 로드/저장
+========================= */
 const showUserUpdateDone = ref(false);
 
-const handleSaveUser = () => {
-  if (passwordErrors.password || passwordErrors.confirm) return;
-  if (userPhoneError.value) return;
+const loadMe = async () => {
+  const data = await apiGetMe();
 
-  // 👉 API 연동 위치 (이번 작업 범위 밖이면 그대로 두셔도 됩니다)
-  showUserUpdateDone.value = true;
+  // users 테이블이 비어있을 수도 있으니 null 처리
+  if (!data) return;
+
+  // ✅ BE 응답 스키마(확정): username/company_name/department_name/phone_number
+  user.id = data.username ?? user.id;
+  user.company = data.company_name ?? "";
+  user.department = data.department_name ?? "";
+  user.phone = data.phone_number ? fmtPhone(data.phone_number) : "";
+
+  // 비번 입력칸은 항상 비워둠(보안/UX)
+  user.password = "";
+  user.passwordConfirm = "";
+  passwordErrors.password = "";
+  passwordErrors.confirm = "";
+  userPhoneError.value = "";
 };
 
-/* ================= 직원 (서버 연동) =================
-   화면용 모델:
-   { id, name, department, position, phone, enabled, checked }
-   서버 모델:
-   { employee_id, name, phone_number, sms_enabled }
-==================================================== */
-const employees = reactive([]); // ✅ 더미 제거
+const handleSaveUser = async () => {
+  // 프론트 유효성
+  validatePassword();
+  validatePasswordConfirm();
+
+  // ✅ 전화번호 형식 안내
+  if (userPhoneError.value) {
+    openUserValidationError("대표 연락처 형식이 올바르지 않습니다.\n예) 010-1234-5678");
+    return;
+  }
+
+  // ✅ B 정책: 정보수정 탭에서도 new_password로 비번 변경 허용
+  const pw = (user.password || "").trim();
+  const pwc = (user.passwordConfirm || "").trim();
+
+  if (pw || pwc) {
+    if (!passwordRegex.test(pw)) {
+      openUserValidationError(
+        "비밀번호 형식이 올바르지 않습니다.\n\n- 8~20자\n- 영문 포함\n- 숫자 포함\n- 특수문자 포함"
+      );
+      return;
+    }
+    if (pw !== pwc) {
+      openUserValidationError("비밀번호 확인이 일치하지 않습니다.");
+      return;
+    }
+  } else {
+    // 비번 미변경이면 비번 관련 에러 제거
+    passwordErrors.password = "";
+    passwordErrors.confirm = "";
+  }
+
+  const company = (user.company || "").trim();
+  const department = (user.department || "").trim();
+
+  // 원하시면 이 두 개는 허용으로 풀어도 됩니다.
+  if (!company) {
+    openUserValidationError("회사명을 입력해 주세요.");
+    return;
+  }
+  if (!department) {
+    openUserValidationError("부서명을 입력해 주세요.");
+    return;
+  }
+
+  // ✅ PATCH payload: 반드시 snake_case
+  const payload = {
+    company_name: company,
+    department_name: department,
+    phone_number: (user.phone || "").trim(),
+  };
+  if (pw) payload.new_password = pw;
+
+  try {
+    // 1) 저장
+    await apiPatchMe(payload);
+    // 2) 재조회로 화면 확정(새로고침해도 유지되는지 확인 용이)
+    await loadMe();
+    // 3) 완료 알림
+    showUserUpdateDone.value = true;
+  } catch (e) {
+    console.error(e);
+    openUserValidationError(e?.message || "정보 수정 실패");
+  }
+};
+
+/* =========================
+   직원 API (BE 기준)  ✅ 그대로 유지
+========================= */
+const apiGetEmployees = async () => {
+  const { res, json, text } = await fetchTextThenJson("/api/employees");
+
+  if (!res.ok) {
+    throw new Error(text || `failed to fetch employees (${res.status})`);
+  }
+
+  if (!json?.ok) {
+    return [];
+  }
+  return json.data?.items || [];
+};
+
+const apiPatchEmployee = async (id, payload) => {
+  const { res, json, text } = await fetchTextThenJson(`/api/employees/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    throw new Error(text || `failed to patch employee (${res.status})`);
+  }
+  if (!json?.ok) throw new Error(json?.detail || "failed to patch employee");
+  return json.data?.item;
+};
+
+const apiPostEmployee = async (payload) => {
+  const { res, json, text } = await fetchTextThenJson("/api/employees", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    throw new Error(text || `failed to create employee (${res.status})`);
+  }
+  if (!json?.ok) throw new Error(json?.detail || "failed to create employee");
+  return json.data?.item;
+};
+
+const apiDeleteEmployee = async (id) => {
+  const { res, json, text } = await fetchTextThenJson(`/api/employees/${id}`, {
+    method: "DELETE",
+  });
+
+  if (res.status === 204) return true;
+
+  if (!res.ok) {
+    throw new Error(text || `failed to delete employee (${res.status})`);
+  }
+  if (json && json.ok === true) return true;
+  if (res.ok && !json) return true;
+
+  throw new Error(json?.detail || "failed to delete employee");
+};
+
+/* ================= 직원(서버 연동) ================= */
+const employees = reactive([]);
 
 const hydrateEmployees = (items) => {
   employees.splice(
@@ -329,8 +491,8 @@ const hydrateEmployees = (items) => {
     ...items.map((e) => ({
       id: e.employee_id,
       name: e.name,
-      department: "", // DB 없음(현재)
-      position: "",   // DB 없음(현재)
+      department: e.department ?? "",
+      position: e.position ?? "",
       phone: fmtPhone(e.phone_number),
       enabled: !!e.sms_enabled,
       checked: false,
@@ -344,10 +506,14 @@ const reloadEmployees = async () => {
 };
 
 onMounted(() => {
+  // ✅ 사용자 정보 먼저 로드(새로고침 원복 문제 해결 핵심)
+  loadMe().catch((e) => console.error(e));
+
+  // 직원 목록은 기존 그대로
   reloadEmployees().catch((e) => console.error(e));
 });
 
-/* ================= 직원 관리 (모달/알림) ================= */
+/* ================= 직원 관리(모달/알림) ================= */
 const showSearchEmployee = ref(false);
 const showAddEmployee = ref(false);
 const showAddDone = ref(false);
@@ -369,23 +535,22 @@ const openSearchEmployee = () => (showSearchEmployee.value = true);
 const openAddEmployee = () => (showAddEmployee.value = true);
 const closeAddEmployee = () => (showAddEmployee.value = false);
 
-/* ✅ 직원 추가: POST로 생성 후 목록 갱신 */
 const handleAddEmployee = async (emp) => {
   try {
-    // AddEmployeeModal에서 emp가 어떤 키로 오든 방어적으로 처리
     const name = (emp?.name || "").trim();
-    const phone = fmtPhone(emp?.phone || emp?.phone_number || "");
-    const phoneDigits = toDigits(phone);
+    const phoneDigits = toDigits(emp?.phone || emp?.phone_number || "");
+    const department = (emp?.department ?? "").toString().trim();
+    const position = (emp?.position ?? "").toString().trim();
 
     if (!name) throw new Error("이름이 비었습니다.");
     if (!phoneDigits) throw new Error("연락처가 비었습니다.");
 
-    // 서버는 phone_number가 digits로 저장되는 상태라 digits로 보냅니다.
-    // enabled는 정책상 신규는 true로 시작(원하면 변경 가능)
     const payload = {
       name,
       phone_number: phoneDigits,
       sms_enabled: true,
+      department: department || null,
+      position: position || null,
     };
 
     await apiPostEmployee(payload);
@@ -395,12 +560,10 @@ const handleAddEmployee = async (emp) => {
     showAddDone.value = true;
   } catch (e) {
     console.error(e);
-    // 기존 AlertModal 재활용하고 싶으면 하나 더 띄우셔도 됩니다.
     alert(e?.message || "직원 추가 실패");
   }
 };
 
-/* ✅ 삭제 확인: 체크된 게 없으면 막기 */
 const confirmDelete = () => {
   if (!employees.some((e) => e.checked)) {
     showSelectError.value = true;
@@ -409,7 +572,41 @@ const confirmDelete = () => {
   showDeleteConfirm.value = true;
 };
 
-/* ✅ 직원 삭제: DELETE 호출 후 목록 갱신 */
+const pendingDeleteIds = ref([]);
+
+const confirmDeleteFromSearch = (ids) => {
+  if (!Array.isArray(ids) || ids.length === 0) {
+    showSelectError.value = true;
+    return;
+  }
+  pendingDeleteIds.value = ids;
+  showDeleteConfirm.value = true;
+};
+
+const deleteEmployeesConfirmed = async () => {
+  if (pendingDeleteIds.value.length > 0) {
+    await deleteEmployeesByIds(pendingDeleteIds.value);
+    pendingDeleteIds.value = [];
+    return;
+  }
+  await deleteCheckedEmployees();
+};
+
+const deleteEmployeesByIds = async (ids) => {
+  try {
+    for (const id of ids) {
+      await apiDeleteEmployee(id);
+    }
+    await reloadEmployees();
+    showDeleteConfirm.value = false;
+    showDeleteDone.value = true;
+    showSearchEmployee.value = false;
+  } catch (e) {
+    console.error(e);
+    alert(e?.message || "직원 삭제 실패");
+  }
+};
+
 const deleteCheckedEmployees = async () => {
   try {
     const ids = employees.filter((e) => e.checked).map((e) => e.id);
@@ -425,40 +622,41 @@ const deleteCheckedEmployees = async () => {
   }
 };
 
-/* ✅ 검색 모달에서 수정 눌렀을 때: 선택 1명 편집 모달로 */
 const openEditEmployee = (emp) => {
   Object.assign(selectedEmployee, emp);
   showSearchEmployee.value = false;
   showEditEmployee.value = true;
 };
 
-/* ✅ 직원 수정: 여기서만 토글(enabled) 변경이 발생 (요구사항) */
 const applyUpdate = async (updated) => {
   try {
-    // updated: { id, name, phone, enabled, ... }
     const id = updated?.id;
     const name = (updated?.name || "").trim();
     const phoneDigits = toDigits(updated?.phone);
+    const department = (updated?.department ?? "").toString().trim();
+    const position = (updated?.position ?? "").toString().trim();
 
     if (!id) throw new Error("id가 없습니다.");
     if (!name) throw new Error("이름이 비었습니다.");
     if (!phoneDigits) throw new Error("연락처가 비었습니다.");
 
-    // 핵심: enabled -> sms_enabled
     const payload = {
       name,
       phone_number: phoneDigits,
       sms_enabled: !!updated.enabled,
+      department: department || null,
+      position: position || null,
     };
 
     const item = await apiPatchEmployee(id, payload);
 
-    // 로컬 즉시 반영(또는 reloadEmployees로 통일해도 됩니다)
     const target = employees.find((e) => e.id === id);
     if (target) {
       target.name = item.name;
       target.phone = fmtPhone(item.phone_number);
       target.enabled = !!item.sms_enabled;
+      target.department = item.department ?? "";
+      target.position = item.position ?? "";
       target.checked = false;
     }
 
@@ -478,7 +676,7 @@ const applyUpdate = async (updated) => {
 }
 
 :global(body) {
-  overflow: hidden; /* PC 페이지 스크롤 차단 */
+  overflow: hidden;
 }
 
 /* ================= PAGE ================= */
@@ -528,10 +726,10 @@ const applyUpdate = async (updated) => {
   padding-top: 28px;
   padding-left: 28px;
   padding-right: 28px;
-  white-space: nowrap; /* 줄바꿈 금지 */
+  white-space: nowrap;
 }
 .info-layout {
-  padding: 16px 28px; /* ← 여기서 조절 */
+  padding: 16px 28px;
 }
 
 /* ================= INFO FORM ================= */
@@ -581,27 +779,26 @@ button {
   gap: 8px;
 }
 .info-btn-update {
-  background: #f59e0b; 
+  background: #f59e0b;
   color: #fff;
-  padding : 0px 30px;
+  padding: 0px 30px;
 }
 
 .info-btn-save {
   background: #2563eb;
   color: #fff;
-  padding : 0px 30px;
+  padding: 0px 30px;
 }
-.info
 
 .info-btn-delete1 {
   background: #ef4444;
   color: #fff;
-  padding : 0px 30px;
-} 
+  padding: 0px 30px;
+}
 .info-btn-cancel {
   background: #ef4444;
   color: #fff;
-  padding : 0px 30px;
+  padding: 0px 30px;
 }
 
 /* ================= TABLE CARD ================= */
@@ -635,7 +832,7 @@ button {
 }
 
 .table-top-btn-add {
-  background: #2563eb; /* 초록 */
+  background: #2563eb;
   color: #fff;
 }
 
@@ -645,7 +842,7 @@ button {
   padding: 0px 30px;
 }
 .table-top-btn-search {
-  background: #6b7280; /* 회색 */
+  background: #6b7280;
   color: #fff;
   padding: 0px 30px;
 }
@@ -654,7 +851,7 @@ button {
 .table-wrap {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto; /* 테이블만 스크롤 */
+  overflow: auto;
   border-radius: 6px;
 }
 
@@ -675,21 +872,6 @@ td {
 th {
   background: #f9fafb;
   font-weight: 600;
-}
-
-/* ================= TABLE BOTTOM BUTTON ================= */
-.table-bottom-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid #e5e7eb;
-}
-
-.table-bottom-btn-save {
-  background: #2563eb;
-  color: #fff;
-  padding: 0px 30px;
 }
 
 /* ================= SWITCH ================= */
@@ -760,157 +942,8 @@ th {
   }
 }
 
-/* ================= ADD EMPLOYEE MODAL ================= */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.45);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
-
-.modal-box {
-  width: 520px;          /* 가로도 살짝 여유 */
-  height: 600px;         /* ✅ 세로 고정 */
-  background: #fff;
-  border-radius: 12px;
-  padding: 24px;
-  box-sizing: border-box;
-
-  display: flex;         /* 🔥 내부 레이아웃 제어 */
-  flex-direction: column;
-}
-
-.modal-box .title {
-  margin: 0 0 16px;
-  font-size: 18px;
-  font-weight: 700;
-}
-
-/* modal-form은 버튼 영역 제외한 본문 */
-.modal-form {
-  flex: 1;               /* 🔥 남는 높이 전부 차지 */
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  overflow: hidden;      /* 전체 스크롤 차단 */
-}
-
-
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 20px;
-}
-
-/* ================= INPUT ERROR (공간 고정) ================= */
-.input-error {
-  min-height: 14px; /* ← 항상 공간 확보 */
-  margin-top: 4px;
-
-  font-size: 12px;
-  line-height: 14px;
-  color: #ef4444;
-}
-
-/* 기존 간격 유지용 */
-.form-row {
-  position: relative;
-}
-
-.form-row.error::after {
-  content: attr(data-error);
-  position: absolute;
-  left: 0;
-  bottom: -14px;
-  font-size: 12px;
-  line-height: 12px;
-  color: #ef4444;
-}
-
-/* 검색 모달 컨트롤 */
-.search-controls {
-  display: flex;
-  gap: 8px;
-}
-
-.search-controls input,
-.search-controls select {
-  height: 36px;
-  padding: 0 10px;
-  border: 1px solid #dcdcdc;
-  border-radius: 6px;
-}
-/* 검색 결과 리스트만 스크롤 */
-.search-result-list {
-  flex: 1;
-  overflow-y: auto;
-  list-style: none;
-  padding: 8px;                 /* 🔥 내부 여백 줄임 */
-  margin: 0;
-  background: #fafafa;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  min-height: 400px;            /* ✅ 체감 카드 높이 */
-}
-.search-row {
-  display: flex;
-  gap: 10px;
-  padding: 10px;
-  cursor: pointer;
-}
-.search-row:hover {
-  background: #f3f4f6;
-}
-.search-info {
-  display: flex;
-  flex-direction: column;
-}
-.search-info span {
-  font-size: 12px;
-  color: #6b7280;
-}
-.empty {
-  padding: 12px;
-  text-align: center;
-  color: #9ca3af;
-}
-
-.search-controls {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.search-controls select {
-  width: 120px;
-  height: 36px;
-}
-
-.search-controls input {
-  flex: 1;
-  height: 36px;
-  padding: 0 10px;
-}
-
-.search-btn {
-  height: 36px;
-  padding: 0 16px;
-  background: #2563eb;
-  white-space: nowrap;
-  color: #fff;
-  border-radius: 6px;
-  border: none;
-  cursor: pointer;
-}
-
 .switch.disabled {
-  pointer-events: none;   /* 클릭 차단 */
-  opacity: 0.5;           /* 비활성 느낌 */
+  pointer-events: none;
+  opacity: 0.5;
 }
-
 </style>

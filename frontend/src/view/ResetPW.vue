@@ -11,6 +11,7 @@
           v-model="password"
           placeholder="8~20자 / 영문, 숫자, 특수문자 포함"
           autocomplete="new-password"
+          :disabled="isSubmitting"
         />
       </div>
 
@@ -21,16 +22,17 @@
           type="password"
           v-model="confirmPassword"
           placeholder="비밀번호를 다시 입력하세요"
+          :disabled="isSubmitting"
         />
       </div>
 
       <!-- 확인 버튼 -->
       <button
         class="find-btn"
-        :disabled="!isValid"
+        :disabled="!isValid || isSubmitting"
         @click="resetPassword"
       >
-        확인
+        {{ isSubmitting ? '처리 중...' : '확인' }}
       </button>
 
       <!-- 에러 메시지 -->
@@ -59,8 +61,8 @@ import { useRouter, useRoute } from 'vue-router'
 const router = useRouter()
 const route = useRoute()
 
-/* ID */
-const userId = ref(route.query.userId || '')
+/* ID (username) */
+const userId = ref((route.query.userId ?? '').toString().trim())
 
 /* 비밀번호 */
 const password = ref('')
@@ -69,6 +71,7 @@ const confirmPassword = ref('')
 /* 상태 */
 const errorMessage = ref('')
 const isSuccessModalOpen = ref(false)
+const isSubmitting = ref(false)
 
 /* 🔐 비밀번호 정규식
    - 8~20자
@@ -87,9 +90,17 @@ const isValid = computed(() => {
   )
 })
 
-/* 비밀번호 재설정 */
-const resetPassword = () => {
+/* 비밀번호 재설정 (✅ API 연동) */
+const resetPassword = async () => {
+  if (isSubmitting.value) return
   errorMessage.value = ''
+
+  // ✅ userId 누락 방지 (FindPW에서 query로 넘기는 구조 전제)
+  if (!userId.value) {
+    errorMessage.value =
+      '아이디 정보가 없습니다. 비밀번호 찾기 화면에서 다시 진행해주세요.'
+    return
+  }
 
   if (!passwordRegex.test(password.value)) {
     errorMessage.value =
@@ -102,11 +113,40 @@ const resetPassword = () => {
     return
   }
 
-  // ✅ API 연동 예정
-  // POST /api/users/reset-password
-  // { userId, password }
+  // ✅ POST /api/users/reset-password
+  // ✅ { userId, password }
+  isSubmitting.value = true
+  try {
+    const res = await fetch(`/api/users/reset-password?_ts=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: userId.value,
+        password: password.value,
+      }),
+    })
 
-  isSuccessModalOpen.value = true
+    const text = await res.text()
+    let json = null
+    try {
+      json = JSON.parse(text)
+    } catch (_) {}
+
+    if (!res.ok || json?.ok !== true) {
+      const msg =
+        json?.error?.message ||
+        `비밀번호 변경 실패 (HTTP ${res.status})`
+      errorMessage.value = msg
+      return
+    }
+
+    // 성공
+    isSuccessModalOpen.value = true
+  } catch (e) {
+    errorMessage.value = '네트워크 오류로 실패했습니다.'
+  } finally {
+    isSubmitting.value = false
+  }
 }
 
 /* 로그인 이동 */

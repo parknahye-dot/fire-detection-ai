@@ -7,15 +7,13 @@
       </div>
 
       <!-- 로그인 폼 -->
-      <!-- 🔥 div → form, submit 이벤트 추가 -->
       <form class="login-form" @submit.prevent="handleLogin">
-        <!-- 라벨 + 입력 -->
         <div class="fields">
           <!-- 아이디 -->
           <div class="row">
             <span class="label">아이디</span>
             <div class="input-wrap">
-              <input type="text" v-model="userId" />
+              <input type="text" v-model="userId" :disabled="submitting" />
               <p class="field-error" v-if="idError">{{ idError }}</p>
             </div>
           </div>
@@ -24,7 +22,7 @@
           <div class="row">
             <span class="label">비밀번호</span>
             <div class="input-wrap">
-              <input type="password" v-model="password" />
+              <input type="password" v-model="password" :disabled="submitting" />
               <p class="field-error" v-if="passwordError">{{ passwordError }}</p>
             </div>
           </div>
@@ -32,10 +30,16 @@
 
         <!-- 로그인 버튼 -->
         <div class="login-button">
-          <!-- 🔥 click 제거, submit으로 변경 -->
-          <button type="submit">로그인</button>
+          <button type="submit" :disabled="submitting">
+            {{ submitting ? '로그인 중...' : '로그인' }}
+          </button>
         </div>
       </form>
+
+      <!-- 서버 에러(공통) -->
+      <p v-if="serverError" class="server-error">
+        {{ serverError }}
+      </p>
 
       <!-- 링크 -->
       <div class="login-links">
@@ -47,10 +51,9 @@
   </div>
 </template>
 
-
 <script>
 export default {
-  name: "Login",
+  name: "LoginPage",
 
   data() {
     return {
@@ -58,52 +61,59 @@ export default {
       password: "",
       idError: "",
       passwordError: "",
+      serverError: "",
+      submitting: false,
     };
   },
 
   methods: {
-    handleLogin() {
-      // 1️⃣ 에러 초기화
+    async handleLogin() {
+      // 1) 에러 초기화
       this.idError = "";
       this.passwordError = "";
+      this.serverError = "";
 
       const userId = this.userId.trim();
       const password = this.password.trim();
 
-      // 2️⃣ 입력값 검증
-      if (!userId) {
-        this.idError = "아이디를 입력해주세요.";
-      }
-
-      if (!password) {
-        this.passwordError = "비밀번호를 입력해주세요.";
-      }
-
+      // 2) 입력값 검증
+      if (!userId) this.idError = "아이디를 입력해주세요.";
+      if (!password) this.passwordError = "비밀번호를 입력해주세요.";
       if (this.idError || this.passwordError) return;
 
-      // 3️⃣ 임시 로그인 검증 (나중에 API로 교체)
-      const savedId = "admin";
-      const savedPassword = "1234";
+      // 3) API 로그인
+      if (this.submitting) return;
+      this.submitting = true;
 
-      if (userId !== savedId) {
-        this.idError = "아이디가 올바르지 않습니다.";
-        return;
+      try {
+        const res = await fetch(`/api/users/login?_ts=${Date.now()}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId, password }),
+        });
+
+        const text = await res.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch (_) {}
+
+        if (!res.ok || json?.ok !== true) {
+          const msg = json?.error?.message || `로그인 실패 (HTTP ${res.status})`;
+          // 기존 UX에 맞춰 필드 에러로 넣고 싶으면 여기서 분기해도 됨
+          this.serverError = msg;
+          return;
+        }
+
+        // 4) 로그인 성공 → 프로그램 진입
+        this.$router.push({ path: "/app" });
+      } catch (e) {
+        this.serverError = "네트워크 오류로 로그인에 실패했습니다.";
+      } finally {
+        this.submitting = false;
       }
-
-      if (password !== savedPassword) {
-        this.passwordError = "비밀번호가 올바르지 않습니다.";
-        return;
-      }
-
-      // 4️⃣ 로그인 성공 → 프로그램 진입
-      // 👉 /app → router에서 자동으로 /app/cctv로 redirect됨
-      this.$router.push({ path: "/app" });
-      // 또는 this.$router.push({ name: "cctv" });
     },
   },
 };
 </script>
-
 
 <style scoped>
 /* =========================
@@ -172,20 +182,16 @@ export default {
   justify-content: flex-end;
   font-size: 14px;
   color: #555;
-
   position: relative;
-  top: -9px;   /* 🔥 여기 숫자만 조절 */
+  top: -9px;
 }
 
-
-/* =========================
-   input 영역 (🔥 핵심)
-========================= */
+/* input 영역 */
 .input-wrap {
-  position: relative;      /* 에러 absolute 기준 */
+  position: relative;
   display: flex;
   flex-direction: column;
-  padding-bottom: 18px;    /* 🔥 에러 자리 미리 확보 */
+  padding-bottom: 18px;
 }
 
 .input-wrap input {
@@ -202,22 +208,20 @@ export default {
   border-width: 2px;
 }
 
-/* ❗ 에러 메시지 (레이아웃 계산 제외) */
+/* 에러 메시지 */
 .field-error {
   position: absolute;
-  top: 30px;               /* input 바로 아래 */
+  top: 30px;
   left: 0;
   font-size: 12px;
   color: red;
   white-space: nowrap;
 }
 
-/* =========================
-   로그인 버튼
-========================= */
+/* 로그인 버튼 */
 .login-button {
   grid-column: 3;
-  grid-row: 1 / span 2;    /* 두 input 세로 중앙 */
+  grid-row: 1 / span 2;
   display: flex;
   align-items: center;
 }
@@ -236,27 +240,35 @@ export default {
   background: #e5e5e5;
 }
 
-/* =========================
-   링크
-========================= */
-.login-links{
+.login-button button:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+/* 서버 에러 */
+.server-error {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 13px;
+  color: #d32f2f;
+}
+
+/* 링크 */
+.login-links {
   margin-top: 18px;
   text-align: center;
   font-size: 13px;
-}
-
-.login-links {
   display: flex;
   justify-content: center;
   gap: 8px;
 }
 
-.login-links a{
+.login-links a {
   color: #555;
   text-decoration: none;
 }
 
-.login-links a:hover{
+.login-links a:hover {
   text-decoration: underline;
 }
 

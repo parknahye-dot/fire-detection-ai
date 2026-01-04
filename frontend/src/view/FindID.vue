@@ -10,16 +10,13 @@
           type="text"
           v-model="company"
           placeholder="회사명을 입력하세요"
+          :disabled="loading"
         />
       </div>
 
       <!-- 찾기 버튼 -->
-      <button
-        class="find-btn"
-        :disabled="!isValid"
-        @click="findId"
-      >
-        ID 찾기
+      <button class="find-btn" :disabled="!isValid || loading" @click="findId">
+        {{ loading ? "조회 중..." : "ID 찾기" }}
       </button>
 
       <!-- 에러 -->
@@ -51,56 +48,80 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed } from "vue"
+import { useRouter } from "vue-router"
 
 const router = useRouter()
 
 /* 입력값 */
-const company = ref('')
+const company = ref("")
 
-/* 결과 */
-const foundId = ref('')
-const errorMessage = ref('')
+/* 상태 */
+const foundId = ref("")
+const errorMessage = ref("")
 const showModal = ref(false)
+const loading = ref(false)
 
 /* ✅ 회사명만 있으면 활성화 */
-const isValid = computed(() => {
-  return company.value.trim() !== ''
-})
+const isValid = computed(() => company.value.trim() !== "")
 
-/* 🔧 더미 DB (API 연동 전) */
-const dummyCompanyDB = [
-  { company: 'test', userId: 'admin' },
-  { company: '핑핑컴퍼니', userId: 'pingping' },
-  { company: '헬스케어', userId: 'health01' },
-]
-
-/* ID 찾기 */
-const findId = () => {
-  errorMessage.value = ''
-  foundId.value = ''
+const findId = async () => {
+  errorMessage.value = ""
+  foundId.value = ""
   showModal.value = false
 
-  const target = dummyCompanyDB.find(
-    item => item.company === company.value.trim()
-  )
+  const companyName = company.value.trim()
+  if (!companyName) {
+    errorMessage.value = "회사명을 입력하세요."
+    return
+  }
 
-  if (target) {
-    foundId.value = target.userId
+  if (loading.value) return
+  loading.value = true
+
+  try {
+    const res = await fetch(`/api/users/find-id?_ts=${Date.now()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ company_name: companyName }),
+    })
+
+    const text = await res.text()
+    let json = null
+    try { json = JSON.parse(text) } catch (_) {}
+
+    if (!res.ok || json?.ok !== true) {
+      errorMessage.value =
+        json?.error?.message || `조회 실패 (HTTP ${res.status})`
+      return
+    }
+
+    const usernames = json?.data?.usernames || []
+    if (!Array.isArray(usernames) || usernames.length === 0) {
+      errorMessage.value = "일치하는 회사 정보를 찾을 수 없습니다."
+      return
+    }
+
+    // ✅ 현재 UX는 1개만 보여주는 구조라 첫 번째 값 사용
+    foundId.value = String(usernames[0])
     showModal.value = true
-  } else {
-    errorMessage.value = '일치하는 회사 정보를 찾을 수 없습니다.'
+  } catch (e) {
+    errorMessage.value = "네트워크 오류로 조회에 실패했습니다."
+  } finally {
+    loading.value = false
   }
 }
 
 /* 이동 */
 const goLogin = () => {
-  router.push('/')
+  showModal.value = false
+  router.push("/")
 }
 
 const goFindPw = () => {
-  router.push('/findpw')
+  // 비밀번호 찾기 화면으로 이동 (아이디 자동 채우기 원하면 query로 넘기세요)
+  showModal.value = false
+  router.push("/findpw")
 }
 </script>
 

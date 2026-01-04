@@ -1608,3 +1608,58 @@ docker compose exec -T db bash -lc "MYSQL_PWD=root mysql -uroot fire_db -e \
 docker compose exec -T db bash -lc "MYSQL_PWD=root mysql -uroot fire_db -e \
   \"SELECT id, template_no, title, message_format FROM kakao_template WHERE template_no IN (1,2) ORDER BY template_no ASC;\""
 ```
+
+
+---
+
+## 2026-01-05 backend-dev 중지 및 8000 단일 시연 점검
+
+### 1) FE/BE 8001 참조 점검(정적 검색)
+
+```bash
+cd ~/Projects/fire-project
+rg -n "8001|localhost:8001|:8001" -S frontend backend scripts docs docker-compose.yml
+```
+
+- 역할: 프로젝트 전체에서 8001 참조가 남아있는지 확인(문서/compose/스크립트 포함)
+
+### 2) FE Vite proxy target 확인
+
+```bash
+rg -n "target:\s*'http://localhost:8001'|target:\s*\"http://localhost:8001\"|8001" frontend/vite.config.* frontend/src -S
+```
+
+- 역할: FE가 실제로 backend-dev(8001)를 바라보는지 확인  
+- 결과(AS-IS): `frontend/vite.config.js`는 target이 `http://localhost:8000` 으로 설정됨
+
+### 3) backend-dev 중지
+
+```bash
+docker compose stop backend-dev
+docker compose ps
+```
+
+- 역할: 시연 기준을 backend(8000)로 단일화(불필요한 8001 컨테이너 중지)
+
+### 4) AI 추론 실행(WSL: python3, backend=8000)
+
+```bash
+python3 scripts/ai_send_event_normalized.py \
+  --api http://localhost:8000 \
+  --source-mode mjpeg \
+  --group-no 1 \
+  --slots "8" \
+  --weights weights/fire4.pt \
+  --imgsz 640 \
+  --conf 0.20 \
+  --every 1 \
+  --streak 1 \
+  --cooldown-sec 0 \
+  --fire-score-min 0.50 \
+  --smoke-score-min 0.50 \
+  --poll-sleep 0.05 \
+  --debug
+```
+
+- 역할: snapshot(.jpg) 기반 추론 결과를 `POST /api/ai/detections`로 전송하여 이벤트 세션/overlay/WS 흐름을 구동  
+- 주의: 환경에 따라 `python` 대신 `python3`가 필요함

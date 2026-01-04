@@ -333,3 +333,14 @@ Frontend 문서는 다음 3종으로 관리합니다.
 - 실발송 실패 케이스는 Solapi 잔액 부족(NotEnoughBalance)로 확인됨 (코드 이슈 아님)
 
 ---
+---
+
+## [2026-01-05] 정리 메모 (시연 기준 고정)
+
+- FE는 **backend 단일 대상(8000)** 기준으로 시연을 진행한다.
+- `backend-dev(8001)`에서 검증된 변경 사항은 모두 backend로 이관 완료 후,
+  FE `vite.config.js` proxy target을 `http://localhost:8000`으로 고정한다.
+- Electron 패키징 시에도 FE는 상대경로(`/api/*`) 정책을 유지하며,
+  실행 시 backend(8000)가 함께 기동되는 구조를 전제로 한다.
+
+(기존 개념/정책 변경 없음, 시연 기준만 고정)

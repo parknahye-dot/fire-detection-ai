@@ -16,12 +16,16 @@ class EmployeeCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=50)
     phone_number: str = Field(min_length=8, max_length=20)
     sms_enabled: bool = True
+    department: str | None = Field(default=None, max_length=100)
+    position: str | None = Field(default=None, max_length=100)
 
 
 class EmployeeUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=50)
     phone_number: str | None = Field(default=None, min_length=8, max_length=20)
     sms_enabled: bool | None = None
+    department: str | None = Field(default=None, max_length=100)
+    position: str | None = Field(default=None, max_length=100)
 
 
 def _normalize_phone(phone: str) -> str:
@@ -39,13 +43,32 @@ def _normalize_phone(phone: str) -> str:
     return digits
 
 
+def _normalize_text(v: str | None, *, max_len: int) -> str | None:
+    if v is None:
+        return None
+    s = str(v).strip()
+    if not s:
+        return None
+    if len(s) > max_len:
+        return s[:max_len]
+    return s
+
+
+SELECT_BASE = """
+SELECT
+  id AS employee_id,
+  name,
+  phone_number,
+  sms_enabled,
+  department,
+  position
+FROM employees
+"""
+
+
 @router.get("/api/employees")
 def list_employees():
-    sql = """
-    SELECT id AS employee_id, name, phone_number, sms_enabled
-    FROM employees
-    ORDER BY id ASC
-    """
+    sql = SELECT_BASE + " ORDER BY id ASC"
     try:
         conn = get_conn()
         try:
@@ -65,11 +88,7 @@ def get_employee(employee_id: int):
     if employee_id < 1:
         raise HTTPException(status_code=400, detail="employee_id must be >= 1")
 
-    sql = """
-    SELECT id AS employee_id, name, phone_number, sms_enabled
-    FROM employees
-    WHERE id = %s
-    """
+    sql = SELECT_BASE + " WHERE id = %s"
     try:
         conn = get_conn()
         try:
@@ -110,14 +129,15 @@ def create_employee(body: EmployeeCreateIn):
 
     phone = _normalize_phone(body.phone_number)
     sms_enabled_val = 1 if bool(body.sms_enabled) else 0
+    dept = _normalize_text(body.department, max_len=100)
+    pos = _normalize_text(body.position, max_len=100)
 
     sql_dup = "SELECT id FROM employees WHERE phone_number=%s LIMIT 1"
-    sql_ins = "INSERT INTO employees (name, phone_number, sms_enabled) VALUES (%s, %s, %s)"
-    sql_sel = """
-    SELECT id AS employee_id, name, phone_number, sms_enabled
-    FROM employees
-    WHERE id=%s
+    sql_ins = """
+    INSERT INTO employees (name, phone_number, sms_enabled, department, position)
+    VALUES (%s, %s, %s, %s, %s)
     """
+    sql_sel = SELECT_BASE + " WHERE id=%s"
 
     try:
         conn = get_conn()
@@ -134,7 +154,7 @@ def create_employee(body: EmployeeCreateIn):
                         },
                     )
 
-                cur.execute(sql_ins, (name, phone, sms_enabled_val))
+                cur.execute(sql_ins, (name, phone, sms_enabled_val, dept, pos))
                 new_id = cur.lastrowid
 
                 cur.execute(sql_sel, (new_id,))
@@ -156,17 +176,8 @@ def update_employee_sms_enabled(employee_id: int, body: SmsEnabledUpdateIn):
     if employee_id < 1:
         raise HTTPException(status_code=400, detail="employee_id must be >= 1")
 
-    sql_select = """
-    SELECT id AS employee_id, name, phone_number, sms_enabled
-    FROM employees
-    WHERE id = %s
-    """
-
-    sql_update = """
-    UPDATE employees
-    SET sms_enabled=%s
-    WHERE id=%s
-    """
+    sql_select = SELECT_BASE + " WHERE id = %s"
+    sql_update = "UPDATE employees SET sms_enabled=%s WHERE id=%s"
 
     try:
         conn = get_conn()
@@ -206,11 +217,7 @@ def update_employee(employee_id: int, body: EmployeeUpdateIn):
     if employee_id < 1:
         raise HTTPException(status_code=400, detail="employee_id must be >= 1")
 
-    sql_select = """
-    SELECT id AS employee_id, name, phone_number, sms_enabled
-    FROM employees
-    WHERE id=%s
-    """
+    sql_select = SELECT_BASE + " WHERE id=%s"
 
     try:
         conn = get_conn()
@@ -231,6 +238,8 @@ def update_employee(employee_id: int, body: EmployeeUpdateIn):
                 new_name = current["name"]
                 new_phone = current["phone_number"]
                 new_sms = current["sms_enabled"]
+                new_dept = current.get("department")
+                new_pos = current.get("position")
 
                 if body.name is not None:
                     nn = body.name.strip()
@@ -263,12 +272,18 @@ def update_employee(employee_id: int, body: EmployeeUpdateIn):
                 if body.sms_enabled is not None:
                     new_sms = 1 if bool(body.sms_enabled) else 0
 
+                # ✅ department/position: 빈 문자열이면 NULL로 저장
+                if body.department is not None:
+                    new_dept = _normalize_text(body.department, max_len=100)
+                if body.position is not None:
+                    new_pos = _normalize_text(body.position, max_len=100)
+
                 sql_update = """
                 UPDATE employees
-                SET name=%s, phone_number=%s, sms_enabled=%s
+                SET name=%s, phone_number=%s, sms_enabled=%s, department=%s, position=%s
                 WHERE id=%s
                 """
-                cur.execute(sql_update, (new_name, new_phone, new_sms, employee_id))
+                cur.execute(sql_update, (new_name, new_phone, new_sms, new_dept, new_pos, employee_id))
 
                 cur.execute(sql_select, (employee_id,))
                 updated = cur.fetchone()
@@ -312,7 +327,7 @@ def delete_employee(employee_id: int):
         finally:
             conn.close()
 
-        return {"ok": True, "data": None}
+        return {"ok": True}
     except HTTPException:
         raise
     except Exception as e:

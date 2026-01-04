@@ -99,7 +99,10 @@ const handleClose = () => {
 };
 
 const handleDelete = () => {
-  emit("delete");
+  // ✅ 선택된 직원 id 목록을 부모에게 전달
+  const ids = checkedEmployees.value.map((e) => e.id);
+  emit("delete", ids);
+  // ⚠️ 여기서 resetState()를 하면 "삭제 확인 모달"을 띄우기 전에 체크가 풀려 UX가 꼬일 수 있어 유지합니다.
 };
 
 /* ================= ESC 키 처리 ================= */
@@ -135,7 +138,7 @@ watch(
 /* ================= 계산 ================= */
 
 const departments = computed(() => [
-  ...new Set(props.employees.map((e) => e.department)),
+  ...new Set(props.employees.map((e) => e.department).filter(Boolean)),
 ]);
 
 const filtered = computed(() => {

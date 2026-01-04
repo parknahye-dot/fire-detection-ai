@@ -35,6 +35,26 @@ CREATE TABLE users (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='사용자';
 
 -- -----------------------------------------
+-- 2-1. employees  (SMS 발송 대상 관리)
+--  - Backend /api/employees 라우터가 사용하는 테이블
+--  - phone_number는 숫자만 저장(01012345678)
+--  - sms_enabled=false면 발송 대상에서 완전히 제외(정책 일치)
+--  - department/position은 FE(ProfileView)에서 관리하는 필드
+-- -----------------------------------------
+DROP TABLE IF EXISTS employees;
+CREATE TABLE employees (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '직원 ID',
+  name VARCHAR(50) NOT NULL COMMENT '직원명',
+  phone_number VARCHAR(20) NOT NULL COMMENT '연락처(숫자만)',
+  sms_enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '발송 여부(1=ON,0=OFF)',
+  department VARCHAR(100) DEFAULT NULL COMMENT '부서',
+  position VARCHAR(100) DEFAULT NULL COMMENT '직급',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '생성 시각',
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '수정 시각',
+  UNIQUE KEY uk_employees_phone_number (phone_number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='직원(문자 발송 대상)';
+
+-- -----------------------------------------
 -- 3. cctv
 -- -----------------------------------------
 DROP TABLE IF EXISTS cctv;

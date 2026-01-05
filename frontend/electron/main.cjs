@@ -16,7 +16,7 @@ app.whenReady().then(() => {
     }
   })
 
-  win.loadURL('http://localhost:5173')
+  win.loadURL('http://localhost:8000')
 
   /* ===== 창 상태 이벤트 (여기 위치 중요) ===== */
   win.on('maximize', () => {

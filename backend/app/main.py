@@ -1,6 +1,12 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.routers.health import router as health_router
@@ -20,6 +26,19 @@ from app.routers.users import router as users_router
 from app.routers import users_auth
 
 app = FastAPI()
+
+# =========================================================
+# Frontend (Vue dist) static serving (PROD for Electron)
+# - Electron will open: http://localhost:8000
+# - If dist exists: serve index.html and /assets/*
+# - If dist missing: fall back to JSON on "/"
+# =========================================================
+FRONTEND_DIST = Path(os.getenv("FRONTEND_DIST", "/app/frontend_dist")).resolve()
+ASSETS_DIR = FRONTEND_DIST / "assets"
+
+if ASSETS_DIR.exists():
+    # Vue build output: dist/assets/*
+    app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
 
 # Routers (prefix/tags should be defined inside each router via APIRouter(...))
 app.include_router(health_router)
@@ -99,6 +118,11 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 @app.get("/")
 def root():
+    # If Vue dist exists, serve it (Electron/prod).
+    index = FRONTEND_DIST / "index.html"
+    if index.exists():
+        return FileResponse(str(index))
+    # Fallback: API-only mode (dev/debug)
     return {"ok": True, "data": {"service": "fire-project-backend"}}
 
 
